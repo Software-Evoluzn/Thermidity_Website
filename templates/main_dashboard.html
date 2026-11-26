@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Thermidity | {{ company_name }} Fleet</title>
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600,700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/css/styles.css">
+  <link rel="stylesheet" href="/static/css/brand.css">
+  <script src="/static/vendor/lucide.js" defer></script>
+  <style>
+    .main-with-footer {
+      display: flex;
+      flex-direction: column;
+      min-height: calc(100vh - 60px);
+    }
+
+    .fleet-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 14px;
+      margin-top: 18px;
+      width: 100%;
+    }
+
+    @media (max-width: 1100px) {
+      .fleet-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+
+    @media (max-width: 640px) {
+      .fleet-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .panel-tile-card {
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 16px 20px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface, rgba(255, 255, 255, 0.03));
+      transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;
+      min-width: 0;
+    }
+
+    .panel-tile-card:hover {
+      border-color: var(--accent);
+      transform: translateY(-1px);
+    }
+
+    .panel-tile-left {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .panel-tile-title {
+      font-size: 13.5px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.01em;
+      line-height: 1.35;
+      color: var(--text);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+
+    .panel-tile-sub {
+      margin-top: 6px;
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .panel-tile-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+
+    .live-dot-indicator {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .live-dot-indicator.online {
+      background: #16a34a;
+      box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.16);
+    }
+
+    .live-dot-indicator.offline {
+      background: #dc2626;
+      box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.16);
+    }
+
+    .signal-icon {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #16a34a;
+    }
+
+    .signal-icon.offline {
+      color: #dc2626;
+    }
+
+    .chevron-circle {
+      width: 24px;
+      height: 24px;
+      border-radius: 50%;
+      border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #6366f1;
+      font-size: 13px;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    .fleet-footer {
+      margin-top: auto;
+      padding-top: 32px;
+    }
+  </style>
+</head>
+
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="app">
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="/dashboard">
+        <svg role="img" aria-label="Thermidity mark" viewBox="0 0 32 40" width="27" height="34">
+          <path d="M12 5a4 4 0 0 1 8 0v21a7 7 0 1 1-8 0V5Z" fill="none" stroke="currentColor" stroke-width="2.8" />
+          <path d="M16 13v19M25 8h5M25 15h4" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" />
+        </svg>
+        <span>Thermidity<small>TEMPERATURE + RH</small></span>
+      </a>
+    </aside>
+
+    <header class="topbar">
+      <button class="icon-button mobile-menu" id="mobile-menu" aria-label="Toggle navigation">
+        <i data-lucide="menu"></i>
+      </button>
+      <div class="breadcrumb">Devices <span>/</span><strong id="crumb">{{ company_name }}</strong></div>
+      <div class="top-right">
+        <div class="company-brand">
+          <img id="company-logo" src="/static/img/evoluzn_logo_black.png" alt="Evoluzn" width="122" height="40">
+        </div>
+        {% if is_admin %}
+        <a class="icon-button" href="/admin" title="Admin · device registration" aria-label="Admin">
+          <i data-lucide="settings"></i>
+        </a>
+        {% endif %}
+        <button class="icon-button" id="theme-button" aria-label="Switch theme">
+          <i data-lucide="moon"></i>
+        </button>
+        <a href="/logout" class="secondary"
+          style="padding:7px 13px;border-radius:8px;text-decoration:none;font-size:13px;">
+          Logout
+        </a>
+      </div>
+    </header>
+
+    <main id="main" class="main-with-footer">
+      <div>
+        <div class="page-heading">
+          <div>
+            <div class="eyebrow" id="company-eyebrow">{{ company_name }}</div>
+            <h1>Registered Devices</h1>
+            <p id="fleet-subtitle">Click any device tile to open its dedicated dashboard.</p>
+          </div>
+          <a id="add-device-btn" href="/admin?company={{ company_name | urlencode }}"
+            style="display:inline-flex;align-items:center;gap:8px;padding:9px 16px;border-radius:8px;background:#4f46e5;color:#fff;text-decoration:none;font-size:13.5px;font-weight:600;">
+            + Add Device
+          </a>
+        </div>
+
+        <div class="scope-note" id="fleet-status">Loading company devices…</div>
+        <div id="device-cards-grid" class="fleet-grid"></div>
+      </div>
+
+      <footer class="fleet-footer">
+        <div class="footer-record">
+          <span>THERMIDITY · COMPANY FLEET</span>
+          <span id="fleet-updated">—</span>
+        </div>
+        <div class="powered-by">Powered By <strong>EVOLUZN</strong></div>
+      </footer>
+    </main>
+  </div>
+
+  <script>
+    // Call after fetching /api/device (or pass has_devices from Flask /dashboard)
+    const el = (id) => document.getElementById(id);
+
+    function getAdminUrl(companyName) {
+      const base = '/admin';
+      return companyName ? `${base}?company=${encodeURIComponent(companyName)}` : base;
+    }
+
+    function isRecent(ts) {
+      if (!ts) return false;
+      const t = new Date(ts.replace(' ', 'T')).getTime();
+      return !isNaN(t) && (Date.now() - t) < 10 * 60 * 1000;
+    }
+
+    function updateLogo() {
+      const logo = el('company-logo');
+      if (!logo) return;
+      const dark = document.documentElement.classList.contains('dark');
+      logo.src = dark ? '/static/img/evoluzn_logo_white.png' : '/static/img/evoluzn_logo_black.png';
+    }
+
+    function openDevice(devId) {
+      if (!devId) return;
+      window.location.href = `/device/${encodeURIComponent(devId)}`;
+    }
+
+    async function loadCompanyDevices() {
+      try {
+        const res = await fetch('/api/device');
+        if (res.status === 401) {
+          window.location.href = '/';
+          return;
+        }
+        const data = await res.json();
+        if (!res.ok) {
+          el('fleet-status').textContent = data.message || 'No devices found for this company.';
+          return;
+        }
+
+        const companyName = data.company_name || '{{ company_name }}';
+        el('company-eyebrow').textContent = companyName.toUpperCase();
+        if (el('crumb')) el('crumb').textContent = companyName;
+        if (el('add-device-btn')) el('add-device-btn').href = getAdminUrl(companyName);
+
+        const devices = Array.isArray(data.company_devices) ? data.company_devices : [];
+        el('fleet-status').textContent =
+          `${companyName} · ${devices.length} registered device${devices.length === 1 ? '' : 's'}`;
+
+        const grid = el('device-cards-grid');
+        if (!devices.length) {
+          grid.innerHTML = `
+          <div class="card" style="padding:24px;grid-column:1/-1;">
+            <div style="font-weight:600;margin-bottom:4px;">No devices registered yet</div>
+            <div style="font-size:13px;color:var(--muted);">No active devices are registered under ${companyName}.</div>
+          </div>`;
+          return;
+        }
+
+        grid.innerHTML = devices.map(dev => {
+          const online = isRecent(dev.last_update);
+          const titleText = (dev.device_location && dev.device_location.trim())
+            ? dev.device_location.trim()
+            : `${dev.device_id} · ${dev.channels_count}-CHANNEL PANEL`;
+
+          return `
+          <article class="panel-tile-card" data-device="${dev.device_id}">
+            <div class="panel-tile-left">
+              <div class="panel-tile-title">${titleText}</div>
+              <div class="panel-tile-sub">(${dev.device_id}) - ${online ? 'Online' : 'Offline'}</div>
+            </div>
+            <div class="panel-tile-right">
+              <span class="live-dot-indicator ${online ? 'online' : 'offline'}" title="${online ? 'Online' : 'Offline'}"></span>
+              <span class="signal-icon ${online ? '' : 'offline'}">
+                <i data-lucide="${online ? 'wifi' : 'wifi-off'}" style="width:18px;height:18px;"></i>
+              </span>
+              <span class="chevron-circle" aria-hidden="true">›</span>
+            </div>
+          </article>
+        `;
+        }).join('');
+
+        grid.querySelectorAll('.panel-tile-card').forEach(card => {
+          card.addEventListener('click', () => openDevice(card.dataset.device));
+        });
+
+        el('fleet-updated').textContent = 'Updated ' + (data.generated_at || '').slice(11, 19);
+        updateLogo();
+        window.lucide?.createIcons();
+      } catch (err) {
+        el('fleet-status').textContent = 'Failed to load company devices.';
+      }
+    }
+
+    el('mobile-menu')?.addEventListener('click', () => {
+      el('sidebar')?.classList.toggle('open');
+    });
+
+    el('theme-button').addEventListener('click', () => {
+      const dk = document.documentElement.classList.toggle('dark');
+      el('theme-button').innerHTML = `<i data-lucide="${dk ? 'sun' : 'moon'}"></i>`;
+      updateLogo();
+      window.lucide?.createIcons();
+    });
+
+    loadCompanyDevices();
+    setInterval(loadCompanyDevices, 60000);
+  </script>
+</body>
+
+</html>

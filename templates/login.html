@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Thermidity | Sign in</title>
+    <link rel="icon" type="image/png" href="../static/img/evoluzn_title_logo.png">
+    <link rel="stylesheet" href="../static/css/login.css">
+</head>
+
+<body>
+    <div class="login_container">
+
+        <!-- Left: brand panel (matches the dark dashboard theme) -->
+        <div class="login_left_panel">
+            <div class="brand_block">
+                <span class="brand_icon" aria-hidden="true">
+                    <img src="../static/img/evoluzn_title_logo.png" alt="Evoluzn">
+                </span>
+                <div class="brand_text">
+                    <strong>Evoluzn <span>Hub</span></strong>
+                    <small>TEMPERATURE + RH</small>
+                </div>
+            </div>
+
+            <div class="login_toggle_buttons">
+                <button id="loginBtn" class="active" onclick="showLogin()">Login</button>
+                <button id="registerBtn" onclick="showRegister()">Register</button>
+            </div>
+        </div>
+
+        <!-- Right: forms -->
+        <div class="login_right_panel" id="login_rightPanel">
+            <div class="login_form_box">
+
+                <div class="login_form_container" id="loginForm">
+                    <h2>Welcome back !</h2>
+                    <p class="sub">Sign in to continue to your Thermidity dashboard</p>
+
+                    <form id="loginForm">
+                        <div class="login_field">
+                            <label class="form-label">Email</label>
+                            <input type="text" id="login_email" name="email" class="form-control"
+                                   placeholder="Enter email" autocomplete="username">
+                            <span id="login_emailError" class="error"></span>
+                        </div>
+
+                        <div class="login_field">
+                            <label class="form-label">Password</label>
+                            <div class="input_wrap">
+                                <input type="password" id="login_password" name="password" class="form-control"
+                                       placeholder="Enter password" autocomplete="current-password">
+                                <span class="toggle_eye" id="togglePassword">
+                                    <img src="../static/img/eye_open.svg" alt="Show password">
+                                </span>
+                            </div>
+                            <span id="login_passwordError" class="error"></span>
+                        </div>
+
+                        <button type="submit" class="btn_primary">Sign in</button>
+                    </form>
+                </div>
+
+                <div class="login_form_container hidden" id="registerForm">
+                    <h2>Create account</h2>
+                    <p class="sub">Enter your details to get started</p>
+
+                    <form id="registerForm">
+                        <div class="login_field">
+                            <label class="form-label">Company Name</label>
+                            <input type="text" id="company_name" name="name" class="form-control"
+                                   placeholder="Enter your company name">
+                            <span id="nameError" class="error"></span>
+                        </div>
+
+                        <div class="login_field">
+                            <label class="form-label">Email</label>
+                            <input type="text" id="register_email" name="email" class="form-control"
+                                   placeholder="Enter email">
+                            <span id="register_emailError" class="error"></span>
+                        </div>
+
+                        <div class="login_field">
+                            <label class="form-label">Password</label>
+                            <div class="input_wrap">
+                                <input type="password" id="register_password" name="password" class="form-control"
+                                       placeholder="Enter password">
+                                <span class="toggle_eye" id="togglePasswordRegister">
+                                    <img src="../static/img/eye_open.svg" alt="Show password">
+                                </span>
+                            </div>
+                            <span id="register_passwordError" class="error"></span>
+                        </div>
+
+                        <button type="submit" class="btn_primary">Register</button>
+                    </form>
+                </div>
+
+            </div>
+        </div>
+
+    </div>
+
+    <footer>
+        <div>Powered By <span>EVOLUZN</span></div>
+    </footer>
+
+    <script src="../static/js/login.js"></script>
+</body>
+
+</html>

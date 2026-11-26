@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Admin · Device Registration</title>
+    <link rel="icon" type="image/png" href="../static/img/evoluzn_title_logo.png">
+    <link rel="stylesheet" href="../static/css/login.css">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        /* Admin page — dark theme, shares the palette from login.css (:root) */
+        .admin_right_panel {
+            width: 55%;
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            padding: 34px 44px;
+            background: var(--bg);
+        }
+
+        .admin_form_container {
+            width: 100%;
+            max-width: 860px;
+            text-align: left;
+        }
+
+        .ad_header {
+            text-align: center;
+            margin-bottom: 22px;
+        }
+
+        .ad_header h2 {
+            color: var(--text);
+            font-weight: 600;
+            font-size: 25px;
+            letter-spacing: -.5px;
+            margin: 0;
+        }
+
+        .ad_header p {
+            color: var(--muted);
+            font-size: 13px;
+            margin: 5px 0 0;
+        }
+
+        .ad_header a.back {
+            color: var(--accent);
+            font-weight: 600;
+            text-decoration: none;
+        }
+
+        .ad_header a.out {
+            color: var(--muted);
+            text-decoration: none;
+        }
+
+        .card {
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: 14px;
+            padding: 20px 22px;
+            margin-bottom: 18px;
+            box-shadow: 0 12px 34px rgba(0, 0, 0, .28);
+        }
+
+        .card_title {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            color: var(--text);
+            font-weight: 600;
+            font-size: 15px;
+            margin: 0 0 16px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid var(--border);
+        }
+
+        .card_title i {
+            color: var(--accent);
+            font-size: 15px;
+        }
+
+        label {
+            color: var(--accent);
+            font-size: 13px;
+            font-weight: 600;
+            display: block;
+            margin-bottom: 6px;
+        }
+
+        input,
+        select {
+            width: 100%;
+            padding: 11px 12px;
+            border: 1px solid var(--border);
+            border-radius: 9px;
+            font-size: 14px;
+            font-family: inherit;
+            color: var(--text);
+            background: var(--soft);
+            transition: border-color .15s, box-shadow .15s;
+        }
+
+        input::placeholder {
+            color: #8d8598;
+        }
+
+        input:focus,
+        select:focus {
+            outline: none;
+            border-color: var(--accent);
+            box-shadow: 0 0 0 3px rgba(227, 160, 214, .18);
+        }
+
+        select option {
+            background: var(--surface);
+            color: var(--text);
+        }
+
+        .hint {
+            font-size: 12px;
+            color: var(--muted);
+            margin-top: 6px;
+        }
+
+        .field {
+            margin-bottom: 14px;
+        }
+
+        .grid2 {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+        }
+
+        @media (max-width: 720px) {
+            .grid2 {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        /* segmented radio toggle */
+        .seg {
+            display: inline-flex;
+            background: var(--soft);
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            padding: 4px;
+            gap: 4px;
+            margin-bottom: 16px;
+        }
+
+        .seg label {
+            margin: 0;
+            padding: 8px 16px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 13px;
+            font-weight: 600;
+            color: var(--muted);
+            display: flex;
+            align-items: center;
+            gap: 7px;
+        }
+
+        .seg input {
+            display: none;
+        }
+
+        .seg label.on {
+            background: var(--accent-strong);
+            color: #fff;
+        }
+
+        .seg label.on i {
+            color: #fff;
+        }
+
+        /* device cards */
+        .device_card {
+            border: 1px solid var(--border);
+            border-radius: 11px;
+            padding: 14px;
+            margin-bottom: 12px;
+            background: var(--soft);
+            position: relative;
+        }
+
+        .device_row {
+            display: grid;
+            grid-template-columns: 240px 1fr;
+            gap: 12px;
+        }
+
+        @media (max-width: 720px) {
+            .device_row {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .dlocation_wrap,
+        .dthreshold_wrap {
+            margin-top: 12px;
+        }
+
+        .remove_btn {
+            position: absolute;
+            top: 8px;
+            right: 10px;
+            background: transparent;
+            border: none;
+            cursor: pointer;
+            color: var(--error);
+            font-size: 20px;
+        }
+
+        .add_btn_full {
+            background: var(--accent-soft, #453043);
+            border: 1px dashed var(--accent);
+            cursor: pointer;
+            color: var(--accent);
+            font-size: 13.5px;
+            font-weight: 700;
+            width: 100%;
+            padding: 11px;
+            border-radius: 10px;
+            transition: filter .15s;
+        }
+
+        .add_btn_full:hover {
+            filter: brightness(1.15);
+        }
+
+        .multi_row {
+            display: flex;
+            gap: 8px;
+            align-items: center;
+            margin-bottom: 10px;
+        }
+
+        .multi_row input {
+            margin: 0;
+        }
+
+        .multi_row .rm {
+            background: transparent;
+            border: none;
+            color: var(--error);
+            font-size: 18px;
+            cursor: pointer;
+            padding: 0 4px;
+        }
+
+        .submit_bar {
+            display: flex;
+            justify-content: center;
+            margin: 6px 0 30px;
+        }
+
+        .submit_bar button {
+            padding: 13px 54px;
+            border: none;
+            border-radius: 11px;
+            cursor: pointer;
+            font-weight: 600;
+            font-size: 15px;
+            color: #fff;
+            background: linear-gradient(135deg, #b5509f, var(--accent-strong));
+            box-shadow: 0 10px 24px rgba(150, 53, 143, .35);
+            transition: transform .12s, filter .12s;
+        }
+
+        .submit_bar button:hover {
+            transform: translateY(-1px);
+            filter: brightness(1.06);
+        }
+
+        .msg {
+            font-size: 14px;
+            margin-bottom: 14px;
+            min-height: 18px;
+            text-align: center;
+            font-weight: 600;
+        }
+
+        .msg.error {
+            color: var(--error);
+        }
+
+        .msg.ok {
+            color: var(--accent);
+        }
+
+        .hidden {
+            display: none !important;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="login_container">
+        <!-- Left: same brand panel as the login page -->
+        <div class="login_left_panel">
+            <div class="brand_block">
+                <span class="brand_icon" aria-hidden="true">
+                    <img src="../static/img/evoluzn_title_logo.png" alt="Evoluzn">
+                </span>
+                <div class="brand_text">
+                    <strong>Evoluzn <span>Hub</span></strong>
+                    <small>TEMPERATURE + RH</small>
+                </div>
+            </div>
+            <div class="login_toggle_buttons">
+                <button class="active" type="button">Device Registration</button>
+            </div>
+        </div>
+
+        <div class="admin_right_panel">
+            <div class="admin_form_container">
+                <div class="ad_header">
+                    <h2>Device Registration</h2>
+                    <p>Register devices and set up alert thresholds &amp; recipients for a company</p>
+                    <p style="margin-top:8px"><a class="back" href="/dashboard">&larr; Back to dashboard</a>
+                        &nbsp;·&nbsp; <a class="out" href="/logout">Log out</a></p>
+                </div>
+                <div id="formMsg" class="msg"></div>
+
+
+                <!-- COMPANY + THRESHOLD -->
+                <div class="card">
+                    <div class="card_title"><i class="fa-solid fa-building"></i> Company &amp; Threshold</div>
+
+                    <div class="field">
+                        <label for="company_name">Company Name</label>
+                        <input type="text" id="company_name" name="company_name" placeholder="Enter Company Name"
+                            value="{{ company_name or '' }}">
+                    </div>
+
+                    <label>Threshold Alert</label>
+                    <div class="seg" id="thSeg">
+                        <label class="on" id="segGlobal"><input type="radio" name="thmode" value="global" checked
+                                onchange="onThModeChange()"><i class="fa-solid fa-globe"></i> Global (all
+                            devices)</label>
+                        <label id="segIndiv"><input type="radio" name="thmode" value="individual"
+                                onchange="onThModeChange()"><i class="fa-solid fa-sliders"></i> Individual (per
+                            device)</label>
+                    </div>
+
+                    <div class="grid2">
+                        <div class="field" id="globalThWrap">
+                            <label>Global Threshold (°C)</label>
+                            <input type="number" id="global_threshold" placeholder="e.g. 45">
+                            <div class="hint">Applied to every device below.</div>
+                        </div>
+                        <div class="field">
+                            <label>Device Duration (graph interval)</label>
+                            <select id="device_duration">
+                                <option value="5">5 Second</option>
+                                <option value="10">10 Second</option>
+                                <option value="30">30 Second</option>
+                                <option value="60" selected>60 Second</option>
+                                <option value="120">120 Second</option>
+                                <option value="300">300 Second</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- DEVICES -->
+                <div class="card">
+                    <div class="card_title"><i class="fa-solid fa-microchip"></i> Devices</div>
+                    <div id="deviceRows"></div>
+                    <button type="button" class="add_btn_full" id="addDeviceBtn">+ Add Another Device</button>
+                </div>
+
+                <!-- RECIPIENTS -->
+                <div class="card">
+                    <div class="card_title"><i class="fa-solid fa-bell"></i> Alert Recipients</div>
+                    <div class="grid2">
+                        <div>
+                            <label><i class="fa-solid fa-envelope" style="color:var(--accent)"></i> Email Alerts</label>
+                            <div id="emailRows"></div>
+                            <button type="button" class="add_btn_full" id="addEmailBtn">+ Add Email</button>
+                            <div class="hint">Also receive alerts, on top of the company admin &amp; User Access users.
+                            </div>
+                        </div>
+                        <div>
+                            <label><i class="fa-solid fa-comment-sms" style="color:var(--accent)"></i> SMS
+                                Alerts</label>
+                            <div id="smsRows"></div>
+                            <button type="button" class="add_btn_full" id="addSmsBtn">+ Add Number</button>
+                            <div class="hint">These numbers receive the alert SMS.</div>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="submit_bar">
+                    <button type="button" id="submitBtn"><i class="fa-solid fa-circle-check"></i>&nbsp;
+                        Register</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <footer>
+        <div>Powered By <span>EVOLUZN</span></div>
+    </footer>
+
+    <script>
+        // value = device_type stored in device_table (Thermidity's dashboard
+        // shows it as "<type>P device"; the 4-channel WTSF0C0BE is type "4").
+        const DEVICE_TYPES = [
+            { value: "4", label: "Thermidity 4 Channel" },
+            { value: "12", label: "Thermidity 12 Channel" },
+            { value: "24", label: "Thermidity 24 Channel" },
+        ];
+
+        function thMode() {
+            const el = document.querySelector('input[name="thmode"]:checked');
+            return el ? el.value : "global";
+        }
+
+        function deviceCardHTML(first) {
+            const opts = DEVICE_TYPES.map(t => `<option value="${t.value}">${t.label}</option>`).join("");
+            const perDeviceTh = thMode() === "individual"
+                ? `<div class="dthreshold_wrap"><input type="number" class="dthreshold" placeholder="Threshold °C (e.g. 45)"></div>`
+                : "";
+            return `
+                <div class="device_card">
+                    ${first ? "" : `<button type="button" class="remove_btn" title="Remove">&times;</button>`}
+                    <div class="device_row">
+                        <select class="dtype">${opts}</select>
+                        <input type="text" class="dname" placeholder="Enter Device Name">
+                    </div>
+                    <div class="dlocation_wrap">
+                        <input type="text" class="dlocation" placeholder="Location (e.g. Plant 1 - Panel Room)">
+                    </div>
+                    ${perDeviceTh}
+                </div>`;
+        }
+
+        function addDeviceCard(first) {
+            const wrap = document.getElementById("deviceRows");
+            const div = document.createElement("div");
+            div.innerHTML = deviceCardHTML(first).trim();
+            const card = div.firstChild;
+            wrap.appendChild(card);
+            const rm = card.querySelector(".remove_btn");
+            if (rm) rm.addEventListener("click", () => card.remove());
+        }
+
+        function onThModeChange() {
+            const mode = thMode();
+            document.getElementById("globalThWrap").classList.toggle("hidden", mode !== "global");
+            document.getElementById("segGlobal").classList.toggle("on", mode === "global");
+            document.getElementById("segIndiv").classList.toggle("on", mode === "individual");
+
+            const saved = [];
+            document.querySelectorAll("#deviceRows .device_card").forEach(c => {
+                saved.push({
+                    type: c.querySelector(".dtype").value,
+                    name: c.querySelector(".dname").value,
+                    loc: c.querySelector(".dlocation").value,
+                    th: (c.querySelector(".dthreshold") || {}).value || ""
+                });
+            });
+            const wrap = document.getElementById("deviceRows");
+            wrap.innerHTML = "";
+            saved.forEach((s, i) => {
+                addDeviceCard(i === 0);
+                const cards = wrap.querySelectorAll(".device_card");
+                const c = cards[cards.length - 1];
+                c.querySelector(".dtype").value = s.type;
+                c.querySelector(".dname").value = s.name;
+                c.querySelector(".dlocation").value = s.loc;
+                const thEl = c.querySelector(".dthreshold");
+                if (thEl) thEl.value = s.th;
+            });
+            if (saved.length === 0) addDeviceCard(true);
+        }
+
+        function addMultiRow(containerId, placeholder, type) {
+            const wrap = document.getElementById(containerId);
+            const row = document.createElement("div");
+            row.className = "multi_row";
+            row.innerHTML = `<input type="${type}" placeholder="${placeholder}">
+                             <button type="button" class="rm" title="Remove">&times;</button>`;
+            row.querySelector(".rm").addEventListener("click", () => row.remove());
+            wrap.appendChild(row);
+        }
+
+        function readMulti(containerId) {
+            return Array.from(document.querySelectorAll(`#${containerId} input`))
+                .map(i => i.value.trim()).filter(Boolean);
+        }
+
+        addDeviceCard(true);
+
+        const urlCompany = new URLSearchParams(window.location.search).get("company");
+        const companyInput = document.getElementById("company_name");
+        if (urlCompany && companyInput && !companyInput.value.trim()) {
+            companyInput.value = urlCompany.trim();
+        }
+
+
+        addMultiRow("emailRows", "admin@company.com", "email");
+        addMultiRow("smsRows", "", "tel");
+
+
+        document.getElementById("addDeviceBtn").addEventListener("click", () => addDeviceCard(false));
+        document.getElementById("addEmailBtn").addEventListener("click", () => addMultiRow("emailRows", "name@company.com", "email"));
+        document.getElementById("addSmsBtn").addEventListener("click", () => addMultiRow("smsRows", "9876543210", "tel"));
+
+        function showMsg(text, ok) {
+            const el = document.getElementById("formMsg");
+            el.textContent = text;
+            el.className = "msg " + (ok ? "ok" : "error");
+        }
+
+        document.getElementById("submitBtn").addEventListener("click", function () {
+            const company_name = document.getElementById("company_name").value.trim();
+            const device_duration = document.getElementById("device_duration").value;
+            const threshold_mode = thMode();
+            const global_threshold = document.getElementById("global_threshold").value.trim();
+            const emails = readMulti("emailRows");
+            const mobiles = readMulti("smsRows");
+
+            if (!company_name) { showMsg("Please Enter Company Name!", false); return; }
+            if (threshold_mode === "global" && !global_threshold) {
+                showMsg("Please enter the Global Threshold!", false); return;
+            }
+
+            const cards = document.querySelectorAll("#deviceRows .device_card");
+            const device_data = [];
+            for (const c of cards) {
+                const device_type = c.querySelector(".dtype").value;
+                const device_name = c.querySelector(".dname").value.trim();
+                const location = c.querySelector(".dlocation").value.trim();
+                const thEl = c.querySelector(".dthreshold");
+                const threshold = thEl ? thEl.value.trim() : "";
+                if (!device_name) { showMsg("Please Enter Device Name!", false); return; }
+                if (threshold_mode === "individual" && !threshold) {
+                    showMsg("Please enter the threshold for " + device_name, false); return;
+                }
+                device_data.push({ device_type, device_name, location, threshold });
+            }
+            if (device_data.length === 0) { showMsg("Please add at least one device!", false); return; }
+
+            showMsg("Submitting…", true);
+            fetch("/add_admin", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    company_name, device_data, device_duration,
+                    threshold_mode, global_threshold, emails, mobiles
+                })
+            })
+                .then(res => res.json().then(data => ({ status: res.status, data })))
+                .then(({ status, data }) => {
+                    if (data.status === "success") {
+                        showMsg(data.message || "Devices added successfully!", true);
+                        document.getElementById("deviceRows").innerHTML = "";
+                        addDeviceCard(true);
+                    } else {
+                        showMsg("Error: " + (data.message || ("HTTP " + status)), false);
+                    }
+                })
+                .catch(err => { console.error(err); showMsg("An error occurred. Is the server running?", false); });
+        });
+    </script>
+</body>
+
+</html>
