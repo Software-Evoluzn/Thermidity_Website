@@ -1,0 +1,414 @@
+<style>
+    .account-settings {
+        position: relative;
+        display: inline-flex;
+        align-items: center;
+    }
+
+    .account-menu {
+        position: absolute;
+        top: calc(100% + 14px);
+        right: 0;
+        width: 280px;
+        max-width: calc(100vw - 32px);
+        padding: 10px;
+        box-sizing: border-box;
+        border: 1px solid var(--border);
+        border-radius: 14px;
+        background: var(--surface, #ffffff);
+        color: var(--text, #1f2937);
+        box-shadow: 0 12px 35px rgba(0, 0, 0, .18);
+        z-index: 1000;
+        animation: accountMenuIn .18s ease;
+    }
+
+    .account-menu[hidden] {
+        display: none !important;
+    }
+
+    html.dark .account-menu {
+        background: #27242e;
+        color: #f3f4f6;
+        border-color: #443e4b;
+    }
+
+    .account-header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 12px 8px 16px;
+    }
+
+    .account-avatar {
+        width: 48px;
+        height: 48px;
+        flex-shrink: 0;
+        border-radius: 50%;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background: rgba(168, 85, 247, .12);
+        color: var(--accent, #9333ea);
+    }
+
+    .account-avatar svg {
+        width: 25px;
+        height: 25px;
+    }
+
+    .account-info {
+        flex: 1;
+        min-width: 0;
+    }
+
+    .account-name {
+        font-size: 15px;
+        font-weight: 700;
+        overflow-wrap: anywhere;
+    }
+
+    .account-email {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 4px;
+        overflow-wrap: anywhere;
+    }
+
+    .account-role {
+        font-size: 11px;
+        color: var(--accent);
+        margin-top: 5px;
+        font-weight: 600;
+    }
+
+    .account-divider {
+        height: 1px;
+        background: var(--border);
+        margin: 5px 0;
+    }
+
+    .account-menu .account-item {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        width: 100%;
+        box-sizing: border-box;
+        padding: 12px 10px;
+        border: none;
+        border-radius: 8px;
+        background: transparent;
+        color: inherit;
+        font-family: inherit;
+        font-size: 13px;
+        font-weight: 500;
+        text-align: left;
+        text-decoration: none;
+        cursor: pointer;
+        transition: background .15s ease;
+    }
+
+    .account-menu .account-item:hover {
+        background: rgba(128, 128, 128, .12);
+    }
+
+    .account-item svg {
+        width: 17px;
+        height: 17px;
+        flex-shrink: 0;
+    }
+
+    .account-item .account-arrow {
+        margin-left: auto;
+        width: 14px;
+        height: 14px;
+        color: var(--muted);
+    }
+
+    .account-menu .account-logout {
+        color: #dc2626;
+    }
+
+    html.dark .account-menu .account-logout {
+        color: #f87171;
+    }
+
+    .account-menu .account-logout:hover {
+        background: rgba(239, 68, 68, .09);
+    }
+
+    .account-profile-details {
+        padding: 12px 10px;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+    }
+
+    .account-profile-details[hidden] {
+        display: none !important;
+    }
+
+    @keyframes accountMenuIn {
+        from {
+            opacity: 0;
+            transform: translateY(-6px);
+        }
+
+        to {
+            opacity: 1;
+            transform: translateY(0);
+        }
+    }
+
+    @media (max-width: 600px) {
+        .account-menu {
+            position: fixed;
+            top: 65px;
+            right: 12px;
+            width: 280px;
+        }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+        .account-menu {
+            animation: none;
+        }
+    }
+</style>
+
+<div class="account-settings">
+
+    <!-- SINGLE SETTINGS ICON -->
+    <button type="button" class="icon-button" id="account-settings-toggle" title="Account settings"
+        aria-label="Account settings" aria-expanded="false" aria-controls="account-settings-menu">
+        <i data-lucide="settings"></i>
+    </button>
+
+    <!-- SETTINGS DROPDOWN -->
+    <div class="account-menu" id="account-settings-menu" hidden>
+
+        <!-- PROFILE HEADER -->
+        <div class="account-header">
+
+            <div class="account-avatar">
+                <i data-lucide="user-round"></i>
+            </div>
+
+            <div class="account-info">
+
+                <div class="account-name">
+                    My Account
+                </div>
+
+                <div class="account-email">
+                    {{ session.get('email', 'Registered user') }}
+                </div>
+
+                <div class="account-role">
+                    {% if is_admin %}
+                    Administrator
+                    {% else %}
+                    Registered User
+                    {% endif %}
+                </div>
+
+            </div>
+
+        </div>
+
+        <div class="account-divider"></div>
+
+        <!-- MY PROFILE -->
+        <button type="button" class="account-item" id="account-profile-btn">
+            <i data-lucide="user-round"></i>
+            <span>My Profile</span>
+            <i data-lucide="chevron-right" class="account-arrow"></i>
+        </button>
+
+        <div id="account-profile-details" class="account-profile-details" hidden>
+            <strong>Email</strong>
+            <p>{{ session.get('email', 'Unavailable') }}</p>
+
+            {% if company_name %}
+            <strong>Company</strong>
+            <p>{{ company_name }}</p>
+            {% endif %}
+
+            <strong>Account type</strong>
+            <p>
+                {% if is_admin %}
+                Administrator
+                {% else %}
+                Registered User
+                {% endif %}
+            </p>
+        </div>
+
+        <!-- DEVICE SETTINGS -->
+        {% if device_id %}
+
+        <button type="button" class="account-item" id="account-threshold-btn">
+            <i data-lucide="thermometer"></i>
+            <span>Temperature Threshold</span>
+        </button>
+
+        <button type="button" class="account-item" id="account-device-btn">
+            <i data-lucide="cpu"></i>
+            <span>Device Information</span>
+        </button>
+
+        {% endif %}
+
+        <!-- ADD DEVICE - ADMIN ONLY -->
+        {% if is_admin %}
+
+        <a href="/admin" class="account-item">
+
+            <i data-lucide="plus-circle"></i>
+
+            <span>Add Device</span>
+
+            <i data-lucide="chevron-right" class="account-arrow"></i>
+
+        </a>
+
+        {% endif %}
+
+        <div class="account-divider"></div>
+
+        <!-- LOGOUT -->
+        <a href="/logout" class="account-item account-logout">
+            <i data-lucide="log-out"></i>
+            <span>Logout</span>
+        </a>
+
+    </div>
+</div>
+
+<script>
+    (function () {
+
+        const settingsButton = document.getElementById(
+            'account-settings-toggle'
+        );
+
+        const settingsMenu = document.getElementById(
+            'account-settings-menu'
+        );
+
+        if (!settingsButton || !settingsMenu) return;
+
+        function closeSettings() {
+            settingsMenu.hidden = true;
+
+            settingsButton.setAttribute(
+                'aria-expanded',
+                'false'
+            );
+        }
+
+        function openSettings() {
+            settingsMenu.hidden = false;
+
+            settingsButton.setAttribute(
+                'aria-expanded',
+                'true'
+            );
+
+            window.lucide?.createIcons();
+        }
+
+        settingsButton.addEventListener('click', function (e) {
+
+            e.stopPropagation();
+
+            if (settingsMenu.hidden) {
+                openSettings();
+            } else {
+                closeSettings();
+            }
+
+        });
+
+        // Prevent closing when clicking inside dropdown
+        settingsMenu.addEventListener('click', function (e) {
+            e.stopPropagation();
+        });
+
+        // Close when clicking outside
+        document.addEventListener('click', closeSettings);
+
+        // Close using Escape key
+        document.addEventListener('keydown', function (e) {
+
+            if (e.key === 'Escape' && !settingsMenu.hidden) {
+                closeSettings();
+                settingsButton.focus();
+            }
+
+        });
+
+        // My Profile
+        document.getElementById('account-profile-btn')
+            ?.addEventListener('click', function () {
+
+                if (typeof showProfileModal === 'function') {
+
+                    closeSettings();
+                    showProfileModal();
+
+                } else {
+
+                    const details = document.getElementById(
+                        'account-profile-details'
+                    );
+
+                    if (details) {
+                        details.hidden = !details.hidden;
+                    }
+
+                }
+
+            });
+
+        // Existing temperature threshold functionality
+        document.getElementById('account-threshold-btn')
+            ?.addEventListener('click', function () {
+
+                closeSettings();
+
+                if (typeof editThresholdModal === 'function') {
+
+                    editThresholdModal();
+
+                } else {
+
+                    alert('Threshold settings are unavailable.');
+
+                }
+
+            });
+
+        // Existing device information tab
+        document.getElementById('account-device-btn')
+            ?.addEventListener('click', function () {
+
+                closeSettings();
+
+                const deviceTab = document.querySelector(
+                    '[data-view="device"]'
+                );
+
+                if (deviceTab) {
+                    deviceTab.click();
+                }
+
+            });
+
+        document.addEventListener(
+            'DOMContentLoaded',
+            function () {
+                window.lucide?.createIcons();
+            }
+        );
+
+    })();
+</script>

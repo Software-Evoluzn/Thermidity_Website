@@ -4,11 +4,19 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+
   <title>Thermidity | {{ company_name }} Fleet</title>
+
+  <!-- Restore saved theme before rendering -->
+  <script src="{{ url_for('static', filename='js/theme.js') }}"></script>
+
   <link rel="preconnect" href="https://api.fontshare.com">
+
   <link href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600,700&display=swap" rel="stylesheet">
+
   <link rel="stylesheet" href="/static/css/styles.css">
   <link rel="stylesheet" href="/static/css/brand.css">
+
   <script src="/static/vendor/lucide.js" defer></script>
   <style>
     .main-with-footer {
@@ -157,23 +165,23 @@
         <i data-lucide="menu"></i>
       </button>
       <div class="breadcrumb">Devices <span>/</span><strong id="crumb">{{ company_name }}</strong></div>
+
       <div class="top-right">
+
         <div class="company-brand">
+
           <img id="company-logo" src="/static/img/evoluzn_logo_black.png" alt="Evoluzn" width="122" height="40">
+
         </div>
-        {% if is_admin %}
-        <a class="icon-button" href="/admin" title="Admin · device registration" aria-label="Admin">
-          <i data-lucide="settings"></i>
-        </a>
-        {% endif %}
+
+        {% include 'settings_menu.html' %}
+
         <button class="icon-button" id="theme-button" aria-label="Switch theme">
           <i data-lucide="moon"></i>
         </button>
-        <a href="/logout" class="secondary"
-          style="padding:7px 13px;border-radius:8px;text-decoration:none;font-size:13px;">
-          Logout
-        </a>
+
       </div>
+
     </header>
 
     <main id="main" class="main-with-footer">
@@ -302,14 +310,66 @@
       el('sidebar')?.classList.toggle('open');
     });
 
-    el('theme-button').addEventListener('click', () => {
-      const dk = document.documentElement.classList.toggle('dark');
-      el('theme-button').innerHTML = `<i data-lucide="${dk ? 'sun' : 'moon'}"></i>`;
+    // ============================================
+    // PERSISTENT DARK / LIGHT THEME
+    // ============================================
+
+    function syncThemeUI() {
+      const isDark = document.documentElement
+        .classList.contains('dark');
+
+      const themeButton = el('theme-button');
+
+      if (themeButton) {
+        themeButton.innerHTML = `
+            <i data-lucide="${isDark ? 'sun' : 'moon'}"></i>
+        `;
+
+        themeButton.setAttribute(
+          'aria-label',
+          isDark ? 'Switch to light mode' : 'Switch to dark mode'
+        );
+
+        themeButton.title = isDark
+          ? 'Switch to light mode'
+          : 'Switch to dark mode';
+      }
+
+      // Update Evoluzn logo
       updateLogo();
+
+      // Refresh icons
       window.lucide?.createIcons();
+    }
+
+    // Change theme only when user clicks the button
+    el('theme-button')?.addEventListener('click', () => {
+      toggleTheme();
+      syncThemeUI();
     });
 
+    // Restore theme when dashboard loads
+    applyTheme(getSavedTheme());
+    syncThemeUI();
+
+    // Initialize icons after deferred scripts load
+    document.addEventListener('DOMContentLoaded', () => {
+      syncThemeUI();
+    });
+
+    // Synchronize theme across browser tabs
+    window.addEventListener('storage', (event) => {
+      if (event.key === THEME_KEY) {
+        applyTheme(getSavedTheme());
+        syncThemeUI();
+      }
+    });
+
+    // Existing device loading functionality
     loadCompanyDevices();
+
+    // Refresh device data every 60 seconds
+    // Without changing the selected theme
     setInterval(loadCompanyDevices, 60000);
   </script>
 </body>

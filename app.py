@@ -46,17 +46,19 @@ app.secret_key = "thermidity-dev-key-change-me"
 db_config = {
     "host": "127.0.0.1",
     "user":  "root",
-    "password": "Pass@123",
+    "password": "root",
     "database":"thermidity_local",
     "port":3306,
     "autocommit":True
 }
 
-# MQTT broker
+
+# MQTT Broker Settings
 MQTT_BROKER = "evoluzn.org"
 MQTT_PORT = 18889
 MQTT_USER = "evzin_led"
 MQTT_PASS = "63I9YhMaXpa49Eb"
+DEVICE_OFFLINE_TIMEOUT = 180
 
 
 # Behaviour
@@ -416,10 +418,7 @@ def set_threshold(device_id, threshold):
             "UPDATE device_table SET threshold=%s WHERE device_name=%s",
             (threshold, device_id),
         )
-        cursor.execute(
-            "UPDATE sensor_datanew SET threshold=%s WHERE device_id=%s",
-            (threshold, device_id),
-        )
+        
         conn.commit()
         return True
     except mysql.connector.Error as e:
@@ -432,25 +431,54 @@ def set_threshold(device_id, threshold):
 
 @app.route("/api/threshold", methods=["POST"])
 def api_set_threshold():
+
     if not session.get("email"):
-        return jsonify({"status": "error", "message": "Login required"}), 401
+        return jsonify({
+            "status": "error",
+            "message": "Login required"
+        }), 401
 
     data = request.get_json(silent=True) or {}
     device_id = (data.get("device_id") or "").strip()
+
     try:
         threshold = int(round(float(data.get("threshold"))))
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "Invalid threshold"}), 400
+    except (TypeError, ValueError, OverflowError):
+        return jsonify({
+            "status": "error",
+            "message": "Invalid threshold"
+        }), 400
 
     if not device_id or threshold <= 0 or threshold > 250:
-        return jsonify({"status": "error", "message": "Invalid device or threshold"}), 400
+        return jsonify({
+            "status": "error",
+            "message": "Invalid device or threshold"
+        }), 400
 
+    # NEW: Verify device access
+    allowed = {
+        d["device_name"]
+        for d in visible_devices(session["email"])
+    }
+
+    if device_id not in allowed:
+        return jsonify({
+            "status": "error",
+            "message": "Device access denied"
+        }), 403
+
+    # Save threshold in database
     if not set_threshold(device_id, threshold):
-        return jsonify({"status": "error", "message": "Database update failed"}), 500
+        return jsonify({
+            "status": "error",
+            "message": "Database update failed"
+        }), 500
 
-    return jsonify({"status": "success", "device_id": device_id, "threshold": threshold})
-
-
+    return jsonify({
+        "status": "success",
+        "device_id": device_id,
+        "threshold": threshold
+    })
 # ---------------------------------------------------------------------
 # Editable panel-connection (channel) names
 # ---------------------------------------------------------------------
@@ -582,45 +610,79 @@ def save_device_status(device_id, status):
         conn.close()
 
 
-def _parse_channel_payload(raw_tokens):
-    """Parse values after device_id for 4, 12, or 24 channel patterns.
 
-    Expected patterns:
-      - With Neutral & relays & rel_temp & rel_hum:
-        [T1..Tn, N, R1, R2, rel_temp, rel_hum] -> length n + 5 for n in (4, 12, 24)
-      - Without Neutral (T1..Tn, R1, R2, rel_temp, rel_hum):
-        length n + 4 for n in (4, 12, 24)
-      - Legacy 4-channel (R1, Y1, B1, N + optional ext_temp/ext_rh)
+def _parse_channel_payload(raw_tokens):
     """
+    Total temperature points include Neutral.
+
+    4-channel  = T1 to T3  + N
+    12-channel = T1 to T11 + N
+    24-channel = T1 to T23 + N
+
+    Optional additional fields:
+    R1, R2, ext_temp, ext_rh
+    """
+
     floats = [_to_float(x) for x in raw_tokens]
     total = len(floats)
 
-    # Check pattern with explicit Neutral before [R1, R2, rel_temp, rel_hum]
-    for ch in (24, 12, 4):
-        if total == ch + 5:
-            temps = floats[:ch]
-            neutral_val = floats[ch]
-            r1, r2, ext_temp, ext_rh = floats[ch + 1 : ch + 5]
-            return ch, temps, neutral_val, r1, r2, ext_temp, ext_rh
+    for ch in (4, 12, 24):
 
-    # Check pattern without explicit Neutral: [T1..Tn, R1, R2, rel_temp, rel_hum]
-    for ch in (24, 12, 4):
+        # Temperature readings only
+        if total == ch:
+
+            temps = floats[:ch - 1]
+            neutral_val = floats[ch - 1]
+
+            return (
+                ch,
+                temps,
+                neutral_val,
+                None,
+                None,
+                None,
+                None
+            )
+
+        # Temperature readings + relays + environment
         if total == ch + 4:
-            temps = floats[:ch]
-            r1, r2, ext_temp, ext_rh = floats[ch : ch + 4]
-            # Derive neutral average if channel temps exist
-            valid_t = [v for v in temps if v is not None]
-            neutral_val = round(sum(valid_t) / len(valid_t), 2) if valid_t else None
-            return ch, temps, neutral_val, r1, r2, ext_temp, ext_rh
 
-    # Legacy 4-channel format: [R1, Y1, B1, N, ...]
-    temps4 = (floats + [None, None, None, None])[:4]
-    neutral4 = temps4[3]
-    ext_t = (floats[EXT_TEMP_INDEX]
-             if EXT_TEMP_INDEX is not None and len(floats) > EXT_TEMP_INDEX else None)
-    ext_h = (floats[EXT_RH_INDEX]
-             if EXT_RH_INDEX is not None and len(floats) > EXT_RH_INDEX else None)
-    return 4, temps4, neutral4, None, None, ext_t, ext_h
+            temps = floats[:ch - 1]
+            neutral_val = floats[ch - 1]
+
+            r1, r2, ext_temp, ext_rh = floats[ch:ch + 4]
+
+            return (
+                ch,
+                temps,
+                neutral_val,
+                r1,
+                r2,
+                ext_temp,
+                ext_rh
+            )
+
+        # Temperature readings + external temp/humidity
+        if total == ch + 2:
+
+            temps = floats[:ch - 1]
+            neutral_val = floats[ch - 1]
+
+            ext_temp, ext_rh = floats[ch:ch + 2]
+
+            return (
+                ch,
+                temps,
+                neutral_val,
+                None,
+                None,
+                ext_temp,
+                ext_rh
+            )
+
+    raise ValueError(
+        f"Unsupported MQTT payload: {total} values"
+    )
 
 
 def handle_reading(dev, payload):
@@ -902,6 +964,116 @@ def visible_devices(email):
         cursor.close()
         conn.close()
 
+@app.route("/api/history", methods=["GET"])
+def api_history():
+
+    email = session.get("email")
+
+    if not email:
+        return jsonify({
+            "error": "Login required"
+        }), 401
+
+    device_id = request.args.get("device", "").strip()
+    start_date = request.args.get("start", "")
+    end_date = request.args.get("end", "")
+
+    # Verify device access
+    allowed_devices = {
+        d["device_name"]: d
+        for d in visible_devices(email)
+    }
+
+    if device_id not in allowed_devices:
+        return jsonify({
+            "error": "Device not found"
+        }), 404
+
+    # Validate selected dates
+    try:
+        start = datetime.datetime.strptime(
+            start_date, "%Y-%m-%d"
+        )
+
+        end = datetime.datetime.strptime(
+            end_date, "%Y-%m-%d"
+        ) + datetime.timedelta(days=1)
+
+    except ValueError:
+        return jsonify({
+            "error": "Invalid date format"
+        }), 400
+
+    days = (end - start).days
+
+    if days <= 0 or days > 90:
+        return jsonify({
+            "error": "Select a valid range of 1 to 90 days"
+        }), 400
+
+    # Device channel configuration
+    meta = allowed_devices[device_id]
+
+    channel_count = int(
+        meta.get("device_type") or 4
+    )
+
+    if channel_count not in (4, 10, 12, 24):
+        return jsonify({
+            "error": "Unsupported channel configuration"
+        }), 400
+
+    keys = TEMP_COLUMNS[:channel_count - 1] + ["N"]
+
+    columns = ", ".join(keys)
+
+    conn = connect_db()
+    cursor = conn.cursor(dictionary=True)
+
+    try:
+        cursor.execute(
+            f"""
+            SELECT timestamp, {columns}, threshold
+            FROM sensor_datanew
+            WHERE device_id = %s
+              AND timestamp >= %s
+              AND timestamp < %s
+            ORDER BY timestamp ASC
+            """,
+            (device_id, start, end)
+        )
+
+        rows = cursor.fetchall()
+
+    finally:
+        cursor.close()
+        conn.close()
+
+    history = [
+        {
+            "t": row["timestamp"].strftime(
+                "%Y-%m-%d %H:%M:%S"
+            ),
+            **{
+                key: _to_float(row.get(key))
+                for key in keys
+            },
+            "threshold": row.get("threshold")
+        }
+        for row in rows
+    ]
+
+    return jsonify({
+        "device_id": device_id,
+        "start": start_date,
+        "end": end_date,
+        "days": days,
+        "channels_count": channel_count,
+        "keys": keys,
+        "threshold": get_threshold(device_id),
+        "total_readings": len(history),
+        "history": history
+    })
 
 @app.route("/api/device")
 def api_device():
@@ -967,7 +1139,7 @@ def api_device():
         threshold = DEFAULT_THRESHOLD
 
     active_ch = int(latest["channel_count"]) if (latest and latest.get("channel_count")) else int(meta.get("device_type") or 4)
-    active_keys = TEMP_COLUMNS[:active_ch] + ["N"]
+    active_keys = TEMP_COLUMNS[:active_ch - 1] + ["N"]
 
     custom_names = get_channel_names(device_id)
     channels = []
@@ -1040,7 +1212,7 @@ def api_device():
                 if (d_latest and d_latest.get("channel_count"))
                 else int(d_type)
             )
-            keys = TEMP_COLUMNS[:ch_cnt] + ["N"]
+            keys = TEMP_COLUMNS[:ch_cnt - 1] + ["N"]
             vals = [_to_float(d_latest[k]) for k in keys] if d_latest else []
             valid_vals = [v for v in vals if v is not None]
             high_cnt = sum(1 for v in valid_vals if v >= float(d_thresh))

@@ -9,6 +9,44 @@ const stateText = s => s === 'high' ? 'Temperature above limit' : s === 'missing
 let chart;
 let envCharts = [];
 let lastData = null;
+let selectedHistoryRange = '1';
+let historyStartDate = '';
+let historyEndDate = '';
+let selectedHistoryData = null;
+let historyRequestId = 0;
+let historyBusy = false;
+let historyDraft = false;
+let thresholdBusy = false;
+
+function localDateString(date) {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+
+  return `${y}-${m}-${d}`;
+}
+
+function getHistoryDates() {
+
+  if (selectedHistoryRange === 'custom') {
+    return {
+      start: historyStartDate,
+      end: historyEndDate
+    };
+  }
+
+  const end = new Date();
+  const start = new Date();
+
+  start.setDate(
+    start.getDate() - Number(selectedHistoryRange) + 1
+  );
+
+  return {
+    start: localDateString(start),
+    end: localDateString(end)
+  };
+}
 const seenDevices = new Set();
 
 function formatCsvTimestamp(t) {
@@ -53,14 +91,14 @@ function downloadCsv() {
 
 
 function updateCompanyLogo() {
-    const logo = el('company-logo');
-    if (!logo) return;
+  const logo = el('company-logo');
+  if (!logo) return;
 
-    const darkMode = document.documentElement.classList.contains('dark');
+  const darkMode = document.documentElement.classList.contains('dark');
 
-    logo.src = darkMode
-        ? '/static/img/evoluzn_logo_white.png'
-        : '/static/img/evoluzn_logo_black.png';
+  logo.src = darkMode
+    ? '/static/img/evoluzn_logo_white.png'
+    : '/static/img/evoluzn_logo_black.png';
 }
 
 async function load() {
@@ -172,7 +210,7 @@ function recordKnownDevices(d) {
       const id = val.device_id || val.device_name || val.id;
       if (id) seenDevices.add(String(id).trim());
       Object.keys(val).forEach(k => {
-        if (k && !['device_id', 'device_name', 'id', 'channels_count', 'device_type', 'reporting', 'high_count', 'missing_count', 'last_update'].includes(k)) {
+        if (k && !['device_id', 'device_name', 'id', 'channels_count', 'device_type', 'reporting', 'high_count', 'missing_count', 'last_update', 'online', 'device_status', 'age_seconds'].includes(k)) {
           if (typeof val[k] === 'string') seenDevices.add(val[k].trim());
         }
       });
@@ -204,24 +242,24 @@ function showProfileModal() {
 
   const deviceChips = deviceList.length
     ? deviceList.map(id => {
-        const isCurrent = id === d.device_id;
-        const bg = isCurrent
-          ? (isDark ? 'rgba(168,85,247,0.22)' : '#f3e8ff')
-          : (isDark ? 'rgba(255,255,255,0.08)' : '#f3f4f6');
-        const border = isCurrent
-          ? (isDark ? 'rgba(192,132,252,0.55)' : '#d8b4fe')
-          : (isDark ? 'rgba(255,255,255,0.14)' : '#e5e7eb');
-        const color = isCurrent
-          ? (isDark ? '#e9d5ff' : '#6b21a8')
-          : (isDark ? '#f3f4f6' : '#1f2937');
+      const isCurrent = id === d.device_id;
+      const bg = isCurrent
+        ? (isDark ? 'rgba(168,85,247,0.22)' : '#f3e8ff')
+        : (isDark ? 'rgba(255,255,255,0.08)' : '#f3f4f6');
+      const border = isCurrent
+        ? (isDark ? 'rgba(192,132,252,0.55)' : '#d8b4fe')
+        : (isDark ? 'rgba(255,255,255,0.14)' : '#e5e7eb');
+      const color = isCurrent
+        ? (isDark ? '#e9d5ff' : '#6b21a8')
+        : (isDark ? '#f3f4f6' : '#1f2937');
 
-        return `<span style="
+      return `<span style="
           display:inline-flex;align-items:center;gap:6px;
           padding:5px 11px;border-radius:999px;font-size:12.5px;font-weight:600;
           background:${bg};border:1px solid ${border};color:${color};">
           ${id}${isCurrent ? ' <span style="font-weight:500;opacity:.85;">· active</span>' : ''}
         </span>`;
-      }).join('')
+    }).join('')
     : `<span style="color:${isDark ? '#a1a1aa' : '#6b7280'};font-size:13px;">—</span>`;
 
   const labelColor = isDark ? '#a1a1aa' : '#6b7280';
@@ -426,14 +464,14 @@ function renderSidebarDevices(d, allDevs) {
 
   wrap.querySelectorAll('.sidebar-dev-card').forEach(btn => {
     wrap.querySelectorAll('.sidebar-dev-card').forEach(btn => {
-    btn.onclick = () => {
-      const targetDev = btn.dataset.dev;
-      el('sidebar')?.classList.remove('open');
-      if (targetDev && targetDev !== window.DEVICE_ID) {
-        window.location.href = `/device/${encodeURIComponent(targetDev)}`;
-      }
-    };
-  });
+      btn.onclick = () => {
+        const targetDev = btn.dataset.dev;
+        el('sidebar')?.classList.remove('open');
+        if (targetDev && targetDev !== window.DEVICE_ID) {
+          window.location.href = `/device/${encodeURIComponent(targetDev)}`;
+        }
+      };
+    });
   });
 }
 
@@ -469,17 +507,18 @@ function render(d) {
   recordKnownDevices(d);
   syncDeviceHeader(d);
   // live MQTT→SQLite feed; show a waiting state until the first reading lands
- // Device live status indicator
-const waiting = d.readings.valid === 0;
-const live = !waiting && isRecent(d.last_update);
+  // Device live status indicator
+  const waiting = d.readings.valid === 0;
+  const currentDevice = d.company_devices?.find(dev => dev.device_id === d.device_id);
+  const live = !waiting && deviceOnline(currentDevice || d, d.generated_at) === true;
 
-const sourceLabel = el('source-label');
+  const sourceLabel = el('source-label');
 
-sourceLabel.innerHTML = live
-  ? `<span class="status-dot live-dot"></span> LIVE`
-  : `<span class="status-dot waiting-dot"></span> ${waiting ? 'WAITING' : 'OFFLINE'}`;
+  sourceLabel.innerHTML = live
+    ? `<span class="status-dot live-dot"></span> LIVE`
+    : `<span class="status-dot waiting-dot"></span> ${waiting ? 'WAITING' : 'OFFLINE'}`;
 
-sourceLabel.style.color = live ? '#22c55e' : '#f59e0b';
+  sourceLabel.style.color = live ? '#22c55e' : '#f59e0b';
 
 
   el('status-note').innerHTML = waiting
@@ -521,72 +560,603 @@ sourceLabel.style.color = live ? '#22c55e' : '#f59e0b';
 
 
 
-const currentDevObj = (Array.isArray(d.company_devices) ? d.company_devices : [])
-  .find(item => item.device_id === d.device_id) || {
+
+  // ==================================================
+  // RESPONSIVE COMPACT DEVICE CARDS
+  // ==================================================
+
+  if (!document.getElementById('compact-device-styles')) {
+    const style = document.createElement('style');
+
+    style.id = 'compact-device-styles';
+
+    style.textContent = `
+        #panel-card {
+            display: grid !important;
+            grid-template-columns: repeat(
+                auto-fill,
+                minmax(min(100%, 280px), 320px)
+            );
+            justify-content: start;
+            align-items: stretch;
+            gap: 20px;
+            width: 100%;
+            margin-top: 18px;
+        }
+
+        #panel-card .compact-device-card {
+            width: 100%;
+            min-width: 0;
+            min-height: 290px;
+            margin: 0 !important;
+            padding: 20px;
+            box-sizing: border-box;
+            display: flex;
+            flex-direction: column;
+            border: 1px solid #e2e8f0;
+            border-radius: 16px;
+            background: #ffffff;
+            color: #1f2937;
+            cursor: pointer;
+            overflow: hidden;
+            transition: transform .2s ease,
+                        box-shadow .2s ease,
+                        border-color .2s ease;
+        }
+
+        html.dark #panel-card .compact-device-card {
+            background: #27242e;
+            border-color: #443e4b;
+            color: #f3f4f6;
+        }
+
+        #panel-card .compact-device-card:hover {
+            transform: translateY(-4px);
+            border-color: var(--accent, #a855f7);
+            box-shadow: 0 10px 25px rgba(0,0,0,.12);
+        }
+
+        .compact-device-card:focus-visible {
+            outline: 2px solid var(--accent, #a855f7);
+            outline-offset: 3px;
+        }
+
+        .compact-card-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            margin-bottom: 18px;
+        }
+
+        .compact-device-icon {
+            width: 46px;
+            height: 46px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 12px;
+            background: #f3e8ff;
+            color: #9333ea;
+        }
+
+        html.dark .compact-device-icon {
+            background: #392d43;
+            color: #eda5e5;
+        }
+
+        .compact-device-icon svg {
+            width: 24px;
+            height: 24px;
+        }
+
+        .compact-connection {
+            display: inline-flex;
+            align-items: center;
+            gap: 6px;
+            padding: 6px 9px;
+            border-radius: 7px;
+            font-size: 11px;
+            font-weight: 700;
+        }
+
+        .compact-connection.online {
+            background: rgba(34,197,94,.12);
+            color: #15803d;
+        }
+
+        .compact-connection.offline {
+            background: rgba(239,68,68,.12);
+            color: #dc2626;
+        }
+
+        html.dark .compact-connection.online {
+            color: #4ade80;
+        }
+
+        html.dark .compact-connection.offline {
+            color: #f87171;
+        }
+
+        .compact-connection svg {
+            width: 14px;
+            height: 14px;
+        }
+
+        .compact-device-title {
+            font-size: 18px;
+            font-weight: 700;
+            margin: 0 0 6px;
+            line-height: 1.4;
+            color: inherit;
+            overflow-wrap: anywhere;
+        }
+
+        .compact-device-subtitle {
+            font-size: 12px;
+            color: #64748b;
+            margin-bottom: 15px;
+            overflow-wrap: anywhere;
+        }
+
+        html.dark .compact-device-subtitle {
+            color: #b4adbf;
+        }
+
+        .compact-device-status {
+            display: flex;
+            align-items: center;
+            gap: 7px;
+            font-size: 12px;
+            font-weight: 600;
+            margin-bottom: 16px;
+        }
+
+        .compact-device-status svg {
+            width: 15px;
+            height: 15px;
+        }
+
+        .compact-device-status.normal {
+            color: #15803d;
+        }
+
+        .compact-device-status.high {
+            color: #dc2626;
+        }
+
+        .compact-device-status.missing {
+            color: #b45309;
+        }
+
+        .compact-device-status.unknown {
+            color: #64748b;
+        }
+
+        html.dark .compact-device-status.normal {
+            color: #4ade80;
+        }
+
+        html.dark .compact-device-status.high {
+            color: #f87171;
+        }
+
+        html.dark .compact-device-status.missing {
+            color: #fbbf24;
+        }
+
+        html.dark .compact-device-status.unknown {
+            color: #b4adbf;
+        }
+
+        .compact-device-metrics {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            border: 1px solid #e2e8f0;
+            border-radius: 11px;
+            padding: 15px 8px;
+            background: #f8fafc;
+            margin-bottom: 18px;
+        }
+
+        html.dark .compact-device-metrics {
+            background: #1c1a22;
+            border-color: #403a47;
+        }
+
+        .compact-metric {
+            padding: 0 10px;
+            min-width: 0;
+        }
+
+        .compact-metric + .compact-metric {
+            border-left: 1px solid #e2e8f0;
+        }
+
+        html.dark .compact-metric + .compact-metric {
+            border-color: #403a47;
+        }
+
+        .compact-metric-label {
+            display: block;
+            font-size: 10px;
+            font-weight: 600;
+            letter-spacing: .4px;
+            text-transform: uppercase;
+            color: #64748b;
+            margin-bottom: 8px;
+        }
+
+        html.dark .compact-metric-label {
+            color: #b4adbf;
+        }
+
+        .compact-metric-value {
+            font-size: 23px;
+            font-weight: 700;
+            color: inherit;
+        }
+
+        .compact-card-footer {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            border-top: 1px solid #e2e8f0;
+            padding-top: 14px;
+            margin-top: auto;
+        }
+
+        html.dark .compact-card-footer {
+            border-color: #403a47;
+        }
+
+        .compact-card-link {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--accent, #9333ea);
+        }
+
+        .compact-card-arrow {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px;
+            height: 30px;
+            border-radius: 8px;
+            background: rgba(168,85,247,.12);
+            color: var(--accent, #9333ea);
+            transition: transform .2s ease;
+        }
+
+        .compact-card-arrow svg {
+            width: 16px;
+            height: 16px;
+        }
+
+        .compact-device-card:hover .compact-card-arrow {
+            transform: translateX(4px);
+        }
+
+        @media (max-width: 600px) {
+            #panel-card {
+                grid-template-columns: minmax(0, 340px);
+                gap: 14px;
+            }
+
+            #panel-card .compact-device-card {
+                min-height: 270px;
+                padding: 16px;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            #panel-card .compact-device-card,
+            .compact-card-arrow {
+                transition: none;
+                transform: none;
+            }
+        }
+    `;
+
+    document.head.appendChild(style);
+  }
+
+  // ==================================================
+  // COLLECT REGISTERED DEVICES
+  // ==================================================
+
+  const companyDevices = Array.isArray(d.company_devices)
+    ? d.company_devices
+    : [];
+
+  const deviceMap = new Map();
+
+  function addRegisteredDevice(item) {
+    if (!item) return;
+
+    const dev = typeof item === 'string'
+      ? { device_id: item }
+      : item;
+
+    const devId = dev.device_id || dev.device_name;
+
+    if (!devId) return;
+
+    const previous = deviceMap.get(devId) || {};
+
+    deviceMap.set(devId, {
+      ...previous,
+      ...dev,
+      device_id: devId
+    });
+  }
+
+  if (Array.isArray(d.devices)) {
+    d.devices.forEach(addRegisteredDevice);
+  }
+
+  companyDevices.forEach(addRegisteredDevice);
+
+  // ==================================================
+  // UPDATE CURRENT DEVICE WITH LIVE SENSOR DATA
+  // ==================================================
+
+  const configuredChannels = Number(d.channels_count) || 0;
+
+  const currentDevObj = {
+    ...(deviceMap.get(d.device_id) || {}),
+
     device_id: d.device_id,
     device_type: d.device_type,
-    channels_count: d.channels_count,
-    reporting: reporting,
+    channels_count: configuredChannels,
+
+    reporting: Math.min(
+      configuredChannels,
+      d.channels.filter(c =>
+        c.value !== null &&
+        c.value !== undefined &&
+        c.value !== '' &&
+        Number.isFinite(Number(c.value))
+      ).length
+    ),
+
     high_count: high,
     missing_count: missing,
-    last_update: d.last_update
+    last_update: d.last_update,
+    ...(typeof d.online === 'boolean' ? { online: d.online } : {})
   };
 
-const allDevs = [currentDevObj];
+  if (d.device_id) {
+    deviceMap.set(d.device_id, currentDevObj);
+  }
 
-if (el('scope-count')) {
-  el('scope-count').textContent = `Showing data for ${d.device_id} · click card to inspect all channels`;
-}
+  const allDevs = Array.from(deviceMap.values());
 
+  // ==================================================
+  // REGISTERED DEVICE COUNT
+  // ==================================================
 
-  
+  if (el('scope-count')) {
+    el('scope-count').textContent =
+      `${d.company_name || 'Thermidity'} · ` +
+      `${allDevs.length} registered ` +
+      `device${allDevs.length === 1 ? '' : 's'} · ` +
+      `Click a card to inspect channels`;
+  }
 
-  el('panel-card').innerHTML = allDevs.map(dev => {
-    const devId = dev.device_id || dev.device_name || d.device_id || 'Unknown';
-    const chCount = Number(dev.channels_count || dev.device_type || 4);
-    const reporting = Number(dev.reporting ?? 0);
-    const highCnt = Number(dev.high_count ?? 0);
-    const missingCnt = Number(dev.missing_count ?? 0);
+  // ==================================================
+  // RENDER RESPONSIVE DEVICE CARDS
+  // ==================================================
 
-    const devOverall = highCnt ? 'high' : (missingCnt ? 'missing' : 'normal');
-    const devOverallText = highCnt ? 'Temperature above limit' : (missingCnt ? 'No recent reading' : 'Within limits');
-    const devAction = highCnt ? 'Needs inspection' : (missingCnt ? 'Check connection' : 'No active alerts');
-    const devAccent = devOverall === 'high' ? 'var(--red)' : devOverall === 'missing' ? 'var(--amber)' : 'var(--accent)';
+  const panelCard = el('panel-card');
 
-    return `<section class="card" data-device="${devId}" style="border-left:3px solid ${devAccent};margin-bottom:14px">
-       <div class="panel-summary">
-         <small>${d.company_name || 'Electrical panel'} · ${chCount}-channel</small>
-         <h3>${devId}</h3>
-         <div class="${stateClass(devOverall)}" style="font-weight:600;margin-bottom:4px">${devOverallText}</div>
-         <div class="panel-facts-row"><span>${chCount} temperature points</span><span>1 Thermidity unit</span></div>
-         <div class="panel-facts-row"><span>${reporting} of ${chCount} readings available</span><span>${devAction}</span></div>
-         <a class="text-link" style="display:inline-block;margin-top:13px">View named points →</a>
-       </div>
-     </section>`;
+  panelCard.innerHTML = allDevs.map(dev => {
+
+    const devId = dev.device_id;
+
+    const chCount = Math.max(
+      0,
+      Number(dev.channels_count || dev.device_type) || 0
+    );
+
+    const rawReporting = dev.reporting == null
+      ? null
+      : Number(dev.reporting);
+
+    const available = rawReporting !== null &&
+      Number.isFinite(rawReporting)
+      ? Math.min(chCount, Math.max(0, rawReporting))
+      : null;
+
+    const highCnt = Number(dev.high_count) || 0;
+    const missingCnt = Number(dev.missing_count) || 0;
+
+    const connection = deviceOnline(dev, d.generated_at);
+    const connectionKnown = connection !== null;
+    const online = connection === true;
+
+    const connectionText = !connectionKnown
+      ? 'UNKNOWN'
+      : online ? 'ONLINE' : 'OFFLINE';
+
+    const connectionIcon = !connectionKnown
+      ? 'info'
+      : online ? 'wifi' : 'wifi-off';
+
+    const connectionClass = !connectionKnown
+      ? ''
+      : online ? 'online' : 'offline';
+
+    let statusClass = 'normal';
+    let statusText = 'Within limits';
+    let statusIcon = 'check-circle';
+    let statusColor = '#16a34a';
+
+    if (highCnt > 0) {
+      statusClass = 'high';
+      statusText = 'Temperature above limit';
+      statusIcon = 'alert-triangle';
+      statusColor = '#dc2626';
+
+    } else if (connectionKnown && !online) {
+      statusClass = 'missing';
+      statusText = 'No recent data';
+      statusIcon = 'wifi-off';
+      statusColor = '#d97706';
+
+    } else if (
+      missingCnt > 0 ||
+      available === 0 ||
+      (available !== null && available < chCount)
+    ) {
+      statusClass = 'missing';
+      statusText = 'Check sensor readings';
+      statusIcon = 'alert-circle';
+      statusColor = '#d97706';
+
+    } else if (
+      !connectionKnown ||
+      available === null ||
+      dev.high_count == null ||
+      dev.missing_count == null
+    ) {
+      statusClass = 'unknown';
+      statusText = 'Sensor status unavailable';
+      statusIcon = 'info';
+      statusColor = '#64748b';
+    }
+
+    return `
+        <section
+            class="card compact-device-card"
+            data-device="${escHtml(devId)}"
+            role="button"
+            tabindex="0"
+            aria-label="Open ${escHtml(devId)}"
+            style="border-left:3px solid ${statusColor}"
+        >
+
+            <div class="compact-card-header">
+
+                <div class="compact-device-icon">
+                    ${icon('server')}
+                </div>
+
+                <div class="compact-connection ${connectionClass}">
+                    ${icon(connectionIcon)}
+                    <span>${connectionText}</span>
+                </div>
+
+            </div>
+
+            <h3 class="compact-device-title">
+                ${escHtml(devId)}
+            </h3>
+
+            <div class="compact-device-subtitle">
+                ${escHtml(d.company_name || 'Thermidity')}
+                · ${chCount || '—'}-channel panel
+            </div>
+
+            <div class="compact-device-status ${statusClass}">
+                ${icon(statusIcon)}
+                <span>${statusText}</span>
+            </div>
+
+            <div class="compact-device-metrics">
+
+                <div class="compact-metric">
+
+                    <span class="compact-metric-label">
+                        Temp. points
+                    </span>
+
+                    <div class="compact-metric-value">
+                        ${chCount || '—'}
+                    </div>
+
+                </div>
+
+                <div class="compact-metric">
+
+                    <span class="compact-metric-label">
+                        Available
+                    </span>
+
+                    <div class="compact-metric-value">
+                        ${available ?? '—'}/${chCount || '—'}
+                    </div>
+
+                </div>
+
+            </div>
+
+            <div class="compact-card-footer">
+
+                <span class="compact-card-link">
+                    View named points
+                </span>
+
+                <span class="compact-card-arrow">
+                    ${icon('arrow-right')}
+                </span>
+
+            </div>
+
+        </section>
+    `;
+
   }).join('');
 
-  el('panel-card').querySelectorAll('section.card').forEach(card => {
-    card.onclick = async () => {
-      const targetDev = card.dataset.device;
-      const sel = el('device-select');
-      if (targetDev && sel && sel.value !== targetDev) {
-        if (![...sel.options].some(o => o.value === targetDev)) {
-          sel.innerHTML += `<option value="${targetDev}">${targetDev}</option>`;
+  // ==================================================
+  // DEVICE CARD CLICK AND NAVIGATION
+  // ==================================================
+
+  panelCard.querySelectorAll('.compact-device-card')
+    .forEach(card => {
+
+      const handleClick = () => {
+
+        const targetDev = card.dataset.device;
+
+        if (!targetDev) return;
+
+        if (targetDev === d.device_id) {
+          openDialog();
+          return;
         }
-        sel.value = targetDev;
-        await load();
-      }
-      openDialog();
-    };
-  });
+
+        window.location.href =
+          `/device/${encodeURIComponent(targetDev)}`;
+      };
+
+      card.onclick = handleClick;
+
+      card.onkeydown = event => {
+        if (
+          event.key === 'Enter' ||
+          event.key === ' '
+        ) {
+          event.preventDefault();
+          handleClick();
+        }
+      };
+
+    });
+
+  // ==================================================
+  // END RESPONSIVE DEVICE CARDS
+  // ==================================================
+
 
   // Device tab: row for each device (WTSF0C011 & WTSF0C012)
   el('device-rows').innerHTML = allDevs.map(dev => {
-    const devRecent = isRecent(dev.last_update);
+    const devRecent = deviceOnline(dev, d.generated_at);
     const chLabel = `${dev.channels_count}-channel`;
     return `<tr>
       <td><strong>${dev.device_id}</strong><small>${dev.device_type || dev.channels_count}P · ${chLabel}</small></td>
-      <td class="${devRecent ? 'good' : 'warning'}">${devRecent ? 'Receiving' : 'No recent data'}</td>
+      <td class="${devRecent ? 'good' : 'warning'}">${devRecent === null ? 'Unknown' : devRecent ? 'Receiving' : 'No recent data'}</td>
       <td>MQTT</td>
       <td>${dev.reporting ?? 0} / ${dev.channels_count} configured</td>
       <td>${dev.last_update ? dev.last_update.slice(11, 16) : '—'}</td>
@@ -600,14 +1170,17 @@ if (el('scope-count')) {
     `${high} above limit now.`;
 
   el('generated').textContent = 'Updated ' + (d.generated_at || '').slice(11, 19);
-  if (dialogOpen && !editingChannel) buildDialog(d);   // keep an open dialog live on refresh
+  const historyEditing = document.activeElement?.closest('#dialog-history .history-controls') || el('graph-threshold')?.dataset.dirty === 'true';
+  if (dialogOpen && !editingChannel && !historyEditing && !historyDraft && !thresholdBusy && !historyBusy) {
+    buildDialog(d);
+  }
   icons();
   renderSidebarDevices(d, allDevs);
 }
 
 let dialogOpen = false;
 function openDialog() { if (!lastData) return; dialogOpen = true; el('point-dialog').hidden = false; buildDialog(lastData); }
-function closeDialog() { dialogOpen = false; editingChannel = null; el('point-dialog').hidden = true; envCharts.forEach(c => c.destroy()); envCharts = []; if (chart) { chart.destroy(); chart = null; } }
+function closeDialog() { ++historyRequestId; historyBusy = false; historyDraft = false; selectedHistoryData = null; dialogOpen = false; editingChannel = null; el('point-dialog').hidden = true; envCharts.forEach(c => c.destroy()); envCharts = []; if (chart) { chart.destroy(); chart = null; } }
 
 const escHtml = s => String(s ?? '').replace(/[&<>"']/g, ch =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
@@ -685,42 +1258,315 @@ function pointTile(c, d, readTime) {
     `<small>${stateText(c.state)} · <a class="text-link view-history">view history</a></small></div></div>`;
 }
 
-function showDialogHistory(d) { el('dialog-history').hidden = false; drawChart(d); el('dialog-history').scrollIntoView({ behavior: 'smooth' }); }
+function showDialogHistory(d) {
+  const section = el('dialog-history');
+  if (!section) return;
+  section.hidden = false;
+  section.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
 
 function buildDialog(d) {
-  const readTime = d.last_update ? d.last_update.slice(11, 16) : '—';
-  el('dialog-title').textContent = `Live device / ${d.device_id}`;
-  const conn = `<div class="conn-head"><h4>Panel connections</h4><a class="text-link" data-goto="device">Unit details →</a></div>` +
-    d.channels.map(c => pointTile(c, d, readTime)).join('');
-  el('dialog-body').innerHTML =
-    `<p class="dialog-intro">${d.channels_count} configured points · 1 Thermidity unit. </p>` +
-    `<div class="dialog-section">${conn}</div>` +
-    `<div class="dialog-section" id="dialog-history" hidden><div class="env-head"><div><h3>Temperature history</h3><p>Last 24 hours · 5-minute trend</p></div></div><div class="chart-wrap" style="height:260px"><canvas id="history-chart"></canvas></div></div>` +
-    `<div class="dialog-section">${envSectionHtml(d.environment || { fitted: false })}</div>` +
-    `<div class="dialog-footer"><a class="text-link" id="env-trends">View environmental trends →</a><a class="text-link" id="dl-report">Download this panel's Excel report ↓</a></div>`;
-  el('dialog-body').querySelector('[data-goto="device"]').onclick = () => { closeDialog(); switchView('device'); };
-  el('dialog-body').querySelectorAll('.view-history').forEach(a => a.onclick = () => showDialogHistory(d));
-  el('dialog-body').querySelectorAll('.ch-edit-btn').forEach(btn => {
-    btn.onclick = () => {
-      const c = d.channels.find(x => x.key === btn.dataset.key);
-      if (c) startChannelEdit(d, c, btn.closest('.point-row'));
+
+  const readTime = d.last_update
+    ? d.last_update.slice(11, 16)
+    : '—';
+
+  const body = el('dialog-body');
+
+  // Preserve scroll position during live refresh
+  const scrollPosition = body.scrollTop;
+
+  // Destroy previous temperature chart
+  if (chart) {
+    chart.destroy();
+    chart = null;
+  }
+
+  el('dialog-title').textContent =
+    `Live device / ${d.device_id}`;
+
+  // Panel connections
+  const conn = `
+    <div class="conn-head">
+      <h4>Panel connections</h4>
+      <a class="text-link" data-goto="device">
+        Unit details →
+      </a>
+    </div>
+  ` + d.channels.map(c =>
+    pointTile(c, d, readTime)
+  ).join('');
+
+  // Environmental readings
+  const env = d.environment || { fitted: false };
+
+  // Full-screen dashboard content
+  body.innerHTML = `
+    <p class="dialog-intro">
+      ${d.channels_count} configured points ·
+      1 Thermidity unit.
+    </p>
+
+    <!-- PANEL CONNECTIONS -->
+    <div class="dialog-section">
+      ${conn}
+    </div>
+
+    <!-- ENVIRONMENTAL READINGS -->
+    <div class="dialog-section">
+      ${envSectionHtml(env)}
+    </div>
+
+    <!-- UPDATED TEMPERATURE HISTORY GRAPH -->
+    <div class="dialog-section" id="dialog-history">
+
+      <div class="env-head">
+        <div>
+          <h3>Temperature history</h3>
+          <p id="history-description">
+            Select date range to view temperature readings
+          </p>
+        </div>
+      </div>
+
+      <!-- DATE RANGE AND THRESHOLD CONTROLS -->
+      <div class="history-controls">
+
+        <!-- DATE RANGE -->
+        <div class="history-control-group">
+
+          <label for="history-range">
+            Select data range
+          </label>
+
+          <select id="history-range">
+
+            <option value="1"
+              ${selectedHistoryRange === '1'
+      ? 'selected' : ''}>
+              Today
+            </option>
+
+            <option value="7"
+              ${selectedHistoryRange === '7'
+      ? 'selected' : ''}>
+              Last 7 days
+            </option>
+
+            <option value="30"
+              ${selectedHistoryRange === '30'
+      ? 'selected' : ''}>
+              Last 30 days
+            </option>
+
+            <option value="custom"
+              ${selectedHistoryRange === 'custom'
+      ? 'selected' : ''}>
+              Custom date range
+            </option>
+
+          </select>
+
+        </div>
+
+        <!-- SET THRESHOLD -->
+        <div class="history-control-group">
+
+          <label for="graph-threshold">
+            Temperature threshold (°C)
+          </label>
+
+          <div class="history-input-row">
+
+            <input
+              type="number"
+              id="graph-threshold"
+              min="1"
+              max="250"
+              step="1"
+              value="${d.threshold ?? 65}"
+            />
+
+            <button
+              type="button"
+              id="graph-threshold-save"
+              class="history-action-btn"
+            >
+              Set threshold
+            </button>
+
+          </div>
+
+        </div>
+
+      </div>
+
+      <!-- CUSTOM DATE RANGE -->
+      <div
+        id="custom-history-range"
+        class="history-controls"
+        style="display:${selectedHistoryRange === 'custom'
+      ? 'grid'
+      : 'none'
+    }"
+      >
+
+        <div class="history-control-group">
+
+          <label for="history-start">
+            From date
+          </label>
+
+          <input
+            type="date"
+            id="history-start"
+            value="${historyStartDate ||
+    localDateString(new Date())
+    }"
+            max="${localDateString(new Date())}"
+          />
+
+        </div>
+
+        <div class="history-control-group">
+
+          <label for="history-end">
+            To date
+          </label>
+
+          <input
+            type="date"
+            id="history-end"
+            value="${historyEndDate ||
+    localDateString(new Date())
+    }"
+            max="${localDateString(new Date())}"
+          />
+
+        </div>
+
+        <button
+          type="button"
+          id="apply-history-range"
+          class="history-action-btn"
+        >
+          Apply date range
+        </button>
+
+      </div>
+
+      <!-- LOADING AND STATUS MESSAGE -->
+      <div
+        id="history-message"
+        style="font-size:12px;margin:10px 0;"
+        role="status"
+        aria-live="polite"
+      ></div>
+
+      <!-- TEMPERATURE GRAPH -->
+      <div class="chart-wrap" style="height:360px">
+        <canvas id="history-chart"></canvas>
+      </div>
+
+    </div>
+
+    <!-- DOWNLOAD SELECTED RANGE REPORT -->
+    <div class="dialog-footer report-download-footer">
+
+  <div class="report-download-info">
+
+    <div class="report-file-icon">
+      ${icon('file-spreadsheet')}
+    </div>
+
+    <div class="report-download-text">
+      <strong>Temperature report</strong>
+      <small>
+        Export readings for the selected date range
+      </small>
+      <span>Excel (.xlsx) · All recorded readings</span>
+    </div>
+
+  </div>
+
+  <button
+    type="button"
+    id="dl-report"
+    class="report-download-btn"
+  >
+    ${icon('download')}
+    <span>Download Excel Report</span>
+  </button>
+
+</div>
+  `;
+
+  // Unit details navigation
+  body.querySelector('[data-goto="device"]').onclick = () => {
+    closeDialog();
+    switchView('device');
+  };
+
+  // Scroll directly to the visible graph
+  body.querySelectorAll('.view-history').forEach(a => {
+    a.onclick = () => {
+      el('dialog-history').scrollIntoView({
+        behavior: 'smooth',
+        block: 'start'
+      });
     };
   });
-  el('env-trends').onclick = () => showDialogHistory(d);
-  el('dl-report').onclick = downloadExcel;
 
-  const env = d.environment || { fitted: false };
+  // Channel name editing
+  body.querySelectorAll('.ch-edit-btn').forEach(btn => {
+    btn.onclick = () => {
+
+      const c = d.channels.find(
+        x => x.key === btn.dataset.key
+      );
+
+      if (c) {
+        startChannelEdit(
+          d,
+          c,
+          btn.closest('.point-row')
+        );
+      }
+    };
+  });
+
+  // UPDATED: Download selected date range report
+  el('dl-report').onclick = downloadRangeExcel;
+
+  // NEW: Connect date range and threshold controls
+  bindHistoryControls(d);
+
+  // NEW: Fetch and render selected history
+  loadSelectedHistory(d);
+
+  // Preserve existing environmental functionality
   if (env.fitted) {
+
     drawEnvDetailChart(env, activeEnvMetric);
-    el('dialog-body').querySelectorAll('#env-metric-tabs .env-tab').forEach(btn => {
-      btn.onclick = () => drawEnvDetailChart(env, btn.dataset.metric);
+
+    body.querySelectorAll(
+      '#env-metric-tabs .env-tab'
+    ).forEach(btn => {
+
+      btn.onclick = () => {
+        drawEnvDetailChart(env, btn.dataset.metric);
+      };
+
     });
   }
 
   icons();
+
+  // Restore scroll position
+  body.scrollTop = scrollPosition;
 }
-let envDetailChart = null;
-let activeEnvMetric = 'temp';
+
 
 function calcMagnusDewPoint(tempC, rhPct) {
   const t = Number(tempC);
@@ -784,8 +1630,8 @@ function drawEnvDetailChart(env, metric = 'temp') {
   const hist = Array.isArray(env && env.history) ? env.history : [];
   const meta = {
     temp: { label: 'Air temperature · °C', unit: '°C', color: '#7e22ce', fill: 'rgba(126, 34, 206, 0.08)', pick: h => h.temp ?? h.temperature ?? null },
-    rh:   { label: 'Humidity · % RH',       unit: '% RH', color: '#475569', fill: 'rgba(71, 85, 105, 0.08)', pick: h => h.rh ?? h.humidity ?? null },
-    dew:  {
+    rh: { label: 'Humidity · % RH', unit: '% RH', color: '#475569', fill: 'rgba(71, 85, 105, 0.08)', pick: h => h.rh ?? h.humidity ?? null },
+    dew: {
       label: 'Dew point · °C',
       unit: '°C',
       color: '#b45309',
@@ -927,10 +1773,37 @@ function drawEnvCharts(env) {
   });
 }
 
-function isRecent(ts) {
-  if (!ts) return false;
-  const t = new Date(ts.replace(' ', 'T')).getTime();
-  return !isNaN(t) && (Date.now() - t) < 10 * 60 * 1000;   // within 10 min
+// Prefer server-calculated telemetry status. Fall back to timestamps
+// from the same server clock, not the browser's local timezone.
+const DEVICE_OFFLINE_TIMEOUT_MS = 180 * 1000;
+
+function parseServerTimestamp(value) {
+  if (!value) return NaN;
+  const raw = String(value).trim();
+  const dmy = raw.match(/^(\d{2})\/(\d{2})\/(\d{4})(.*)$/);
+  const normalized = dmy
+    ? `${dmy[3]}-${dmy[2]}-${dmy[1]}${dmy[4]}`
+    : raw;
+  const iso = normalized.replace(' ', 'T');
+  // Treat timezone-less server wall-clock values consistently.
+  return Date.parse(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : iso + 'Z');
+}
+
+function deviceOnline(dev, generatedAt) {
+  if (typeof dev.online === 'boolean') return dev.online;
+  if (dev.device_status === 'online') return true;
+  if (dev.device_status === 'offline') return false;
+  if (dev.age_seconds != null && Number.isFinite(Number(dev.age_seconds))) {
+    const age = Number(dev.age_seconds);
+    return age >= 0 && age <= DEVICE_OFFLINE_TIMEOUT_MS / 1000;
+  }
+  if (!Object.prototype.hasOwnProperty.call(dev, 'last_update')) return null;
+  if (!dev.last_update) return false;
+  const last = parseServerTimestamp(dev.last_update);
+  const now = parseServerTimestamp(generatedAt);
+  if (!Number.isFinite(last) || !Number.isFinite(now)) return null;
+  const age = now - last;
+  return age >= 0 && age <= DEVICE_OFFLINE_TIMEOUT_MS;
 }
 
 function formatDateDmy(rawTs) {
@@ -1070,6 +1943,190 @@ function formatHourTick(val) {
 }
 
 
+
+/* Selected date range and threshold controls */
+function bindHistoryControls(d) {
+  const range = el('history-range');
+  const custom = el('custom-history-range');
+  const message = el('history-message');
+  const input = el('graph-threshold');
+  const button = el('graph-threshold-save');
+  range.onchange = () => {
+    selectedHistoryRange = range.value;
+    custom.style.display = range.value === 'custom' ? 'grid' : 'none';
+    historyDraft = range.value === 'custom';
+    if (historyDraft) {
+      ++historyRequestId;
+      historyBusy = false;
+      selectedHistoryData = null;
+      if (chart) { chart.destroy(); chart = null; }
+      message.textContent = 'Select dates and click Apply date range.';
+    } else loadSelectedHistory(d);
+  };
+  for (const id of ['history-start', 'history-end']) {
+    el(id).oninput = () => { historyDraft = true; };
+  }
+  el('apply-history-range').onclick = () => {
+    const start = el('history-start').value;
+    const end = el('history-end').value;
+    const days = (Date.parse(end) - Date.parse(start)) / 86400000 + 1;
+    if (!start || !end || days < 1 || days > 90 || end > localDateString(new Date())) {
+      message.textContent = 'Select a valid date range of 1 to 90 days, ending no later than today.';
+      return;
+    }
+    historyStartDate = start;
+    historyEndDate = end;
+    historyDraft = false;
+    loadSelectedHistory(d);
+  };
+  input.oninput = () => { input.dataset.dirty = 'true'; };
+  input.onblur = () => { if (input.dataset.dirty === 'true') historyDraft = true; };
+  button.onclick = async () => {
+    const threshold = Number(input.value);
+    if (!Number.isInteger(threshold) || threshold < 1 || threshold > 250) {
+      message.textContent = 'Enter a whole-number threshold from 1 to 250°C.';
+      return;
+    }
+    thresholdBusy = true;
+    button.disabled = true;
+    button.textContent = 'Saving...';
+    try {
+      const response = await fetch('/api/threshold', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device_id: d.device_id, threshold })
+      });
+      const result = await response.json();
+      if (!response.ok || result.status !== 'success') throw new Error(result.message || 'Threshold update failed');
+      d.threshold = result.threshold;
+      if (lastData?.device_id === d.device_id) lastData.threshold = result.threshold;
+      input.dataset.dirty = 'false';
+      historyDraft = selectedHistoryRange === 'custom' && (el('history-start')?.value !== historyStartDate || el('history-end')?.value !== historyEndDate);
+      if (selectedHistoryData?.device_id === d.device_id && dialogOpen && el('graph-threshold') === input) {
+        selectedHistoryData.threshold = result.threshold;
+        drawRangeChart(d, selectedHistoryData);
+      }
+      message.textContent = `Threshold updated to ${result.threshold}°C`;
+      await load();
+    } catch (error) { message.textContent = error.message; }
+    finally { thresholdBusy = false; button.disabled = false; button.textContent = 'Set threshold'; }
+  };
+}
+
+async function loadSelectedHistory(d) {
+  const message = el('history-message');
+  if (!message) return;
+  const requestId = ++historyRequestId;
+  const dates = getHistoryDates();
+  selectedHistoryData = null;
+  if (chart) { chart.destroy(); chart = null; }
+  if (!dates.start || !dates.end) { historyBusy = false; message.textContent = 'Select both dates and click Apply.'; return; }
+  historyBusy = true;
+  message.textContent = 'Loading temperature history...';
+  try {
+    const params = new URLSearchParams({ device: d.device_id, ...dates });
+    const response = await fetch(`/api/history?${params}`, { cache: 'no-store' });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || result.message || 'Unable to load history');
+    if (requestId !== historyRequestId || !dialogOpen || lastData?.device_id !== d.device_id) return;
+    selectedHistoryData = result;
+    const minutes = historyBucketMinutes(result.days);
+    el('history-description').textContent = `${result.start} to ${result.end} · ${minutes === 1440 ? 'Daily' : minutes + '-minute'} trend`;
+    message.textContent = result.history?.length ? `${result.history.length.toLocaleString()} readings available` : 'No readings available for the selected dates.';
+    drawRangeChart(d, result);
+  } catch (error) {
+    if (requestId === historyRequestId) message.textContent = error.message;
+  } finally { if (requestId === historyRequestId) historyBusy = false; }
+}
+
+function historyBucketMinutes(days) {
+  return days <= 1 ? 5 : days <= 7 ? 30 : days <= 30 ? 60 : 1440;
+}
+
+function drawRangeChart(d, result) {
+  const canvas = el('history-chart');
+  if (!canvas || typeof Chart === 'undefined') return;
+  if (chart) { chart.destroy(); chart = null; }
+  const dark = document.documentElement.classList.contains('dark');
+  const keys = result.keys || [];
+  const days = Number(result.days) || 1;
+  const step = historyBucketMinutes(days) * 60000;
+  // Use UTC only as a neutral representation of server wall-clock timestamps.
+  const parse = t => Date.parse(String(t).replace(' ', 'T') + 'Z');
+  const start = parse(result.start + ' 00:00:00');
+  const end = parse(result.end + ' 23:59:59');
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || end - start > 90 * 86400000) return;
+  const buckets = keys.map(() => new Map());
+  for (const row of result.history || []) {
+    const time = parse(row.t);
+    if (!Number.isFinite(time) || time < start || time > end) continue;
+    const bucket = start + Math.floor((time - start) / step) * step;
+    keys.forEach((key, i) => {
+      if (row[key] == null || row[key] === '') return;
+      const v = Number(row[key]);
+      if (!Number.isFinite(v)) return;
+      const b = buckets[i].get(bucket) || { sum: 0, count: 0 };
+      b.sum += v; b.count++; buckets[i].set(bucket, b);
+    });
+  }
+  const palette = ['#b83280', '#64748b', '#b48a1e', '#2563eb', '#dc2626', '#16a34a', '#0891b2', '#9333ea'];
+  const datasets = keys.map((key, i) => {
+    const data = [];
+    for (let x = start; x <= end; x += step) {
+      const b = buckets[i].get(x);
+      data.push({ x, y: b ? Number((b.sum / b.count).toFixed(2)) : null });
+    }
+    const color = palette[i] || `hsl(${(i * 137.508) % 360},65%,50%)`;
+    return { label: d.channels.find(c => c.key === key)?.label || key, data, borderColor: color, backgroundColor: color, borderWidth: 1.6, pointRadius: buckets[i].size <= 3 ? 3 : 0, pointHoverRadius: 4, tension: .15, spanGaps: false, fill: false };
+  });
+  const threshold = result.threshold ?? d.threshold;
+  if (threshold != null && Number.isFinite(Number(threshold))) datasets.push({ label: 'Upper limit (current)', data: [{ x: start, y: Number(threshold) }, { x: end, y: Number(threshold) }], borderColor: dark ? '#f3a297' : '#be4d40', borderDash: [6, 5], pointRadius: 0, borderWidth: 1.5 });
+  const color = dark ? '#b4adbf' : '#64748b';
+  const date = v => new Date(Number(v)).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', timeZone: 'UTC' });
+  const time = v => new Date(Number(v)).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' });
+  chart = new Chart(canvas, { type: 'line', data: { datasets }, options: { responsive: true, maintainAspectRatio: false, animation: false, interaction: { mode: 'nearest', axis: 'x', intersect: false }, plugins: { legend: { labels: { color, usePointStyle: true } }, tooltip: { callbacks: { title: items => items.length ? `${date(items[0].parsed.x)} ${time(items[0].parsed.x)}` : '', label: c => `${c.dataset.label}: ${c.parsed.y == null ? 'No reading' : c.parsed.y.toFixed(2) + '°C'}` } } }, scales: { x: { type: 'linear', min: start, max: end, ticks: { stepSize: days === 1 ? 7200000 : Math.ceil(days / 7) * 86400000, maxTicksLimit: 12, maxRotation: 0, color, callback: v => days === 1 ? time(v) : date(v) }, title: { display: true, text: days === 1 ? 'Time' : 'Date', color }, grid: { display: false } }, y: { title: { display: true, text: 'Temperature (°C)', color }, ticks: { color, maxTicksLimit: 6 }, grid: { color: dark ? 'rgba(255,255,255,.06)' : 'rgba(0,0,0,.06)' } } } } });
+}
+
+function downloadRangeExcel() {
+  const result = selectedHistoryData;
+  const dates = getHistoryDates();
+  if (!result || result.device_id !== lastData?.device_id || result.start !== dates.start || result.end !== dates.end || !result.history?.length || (selectedHistoryRange === 'custom' && (el('history-start').value !== dates.start || el('history-end').value !== dates.end))) {
+    alert('Apply the selected date range and wait for readings before downloading.'); return;
+  }
+  const keys = result.keys;
+  const rows = result.history.map(row => ({ timestamp: row.t, ...Object.fromEntries(keys.map(k => [k, row[k] ?? ''])), threshold: row.threshold ?? '' }));
+  const filename = `${result.device_id}_${result.start}_to_${result.end}`;
+  if (typeof XLSX !== 'undefined') {
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.json_to_sheet(rows);
+    ws['!cols'] = [{ wch: 23 }, ...keys.map(() => ({ wch: 14 })), { wch: 14 }];
+    XLSX.utils.book_append_sheet(wb, ws, 'Temperature Readings');
+    XLSX.writeFile(wb, filename + '.xlsx'); return;
+  }
+  const headers = ['timestamp', ...keys, 'threshold'];
+  const quote = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
+  const csv = '\ufeff' + [headers.join(','), ...rows.map(r => headers.map(k => quote(r[k])).join(','))].join('\r\n');
+  const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  const a = document.createElement('a'); a.href = url; a.download = filename + '.csv'; a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+(function injectHistoryControlStyles() {
+  if (el('history-control-styles')) return;
+  const style = document.createElement('style'); style.id = 'history-control-styles';
+  style.textContent = `
+  .history-controls{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:end;gap:16px;margin:18px 0}
+  .history-control-group{display:flex;flex-direction:column;gap:8px;min-width:0}
+  .history-control-group label{font-size:12px;font-weight:600;color:#64748b}
+  .history-control-group input,.history-control-group select{width:100%;min-width:0;height:42px;padding:8px 12px;box-sizing:border-box;border:1px solid #d1d5db;border-radius:8px;background:#fff;color:#1f2937;font:inherit;font-size:13px}
+  .history-input-row{display:flex;align-items:center;gap:8px}.history-input-row input{flex:1}
+  .history-action-btn{min-height:42px;padding:10px 16px;border:0;border-radius:8px;background:#86198f;color:#fff;font-size:12px;font-weight:600;cursor:pointer;white-space:nowrap}
+  .history-action-btn:disabled{opacity:.6;cursor:not-allowed}
+  html.dark .history-control-group label{color:#b4adbf}
+  html.dark .history-control-group input,html.dark .history-control-group select{background:#1c1a22;border-color:#49434f;color:#f3f4f6;color-scheme:dark}
+  @media(max-width:650px){.history-controls{grid-template-columns:1fr;gap:12px}}
+  `; document.head.appendChild(style);
+})();
+
 function drawChart(d) {
   const canvas = el('history-chart');
   if (!canvas || typeof Chart === 'undefined') return;
@@ -1169,11 +2226,10 @@ function drawChart(d) {
             },
             label: context => {
               const value = context.parsed.y;
-              return `${context.dataset.label}: ${
-                value == null
-                  ? 'No reading'
-                  : Number(value).toFixed(1) + '°C'
-              }`;
+              return `${context.dataset.label}: ${value == null
+                ? 'No reading'
+                : Number(value).toFixed(1) + '°C'
+                }`;
             }
           }
         }
@@ -1235,15 +2291,192 @@ el('report-csv').onclick = downloadCsv;
 el('report-xlsx').onclick = downloadExcel;
 document.querySelectorAll('.tabs [data-view]').forEach(b => b.onclick = () => switchView(b.dataset.view));
 el('theme-button').onclick = () => {
-    const dk = document.documentElement.classList.toggle('dark');
+  const dk = document.documentElement.classList.toggle('dark');
 
-    el('theme-button').innerHTML = icon(dk ? 'sun' : 'moon');
+  el('theme-button').innerHTML = icon(dk ? 'sun' : 'moon');
 
-    updateCompanyLogo();
+  updateCompanyLogo();
 
-    icons();
-    load();
-};el('mobile-menu').onclick = () => el('sidebar').classList.toggle('open');
+  icons();
+  load();
+}; el('mobile-menu').onclick = () => el('sidebar').classList.toggle('open');
 if (el('device-select')) el('device-select').onchange = () => load();   // switch device
 load();
 setInterval(load, 60000);   // refresh every 60s to match the device cadence
+
+
+(function injectReportDownloadStyles() {
+
+  if (document.getElementById('report-download-styles')) {
+    return;
+  }
+
+  const style = document.createElement('style');
+
+  style.id = 'report-download-styles';
+
+  style.textContent = `
+
+    .report-download-footer {
+      display: flex !important;
+      flex-direction: column;
+      align-items: stretch !important;
+      gap: 16px;
+      padding: 18px !important;
+      margin-top: 20px;
+      margin-bottom: 12px;
+      border: 1px solid #e2e8f0;
+      border-radius: 12px;
+      background: #f8fafc;
+    }
+
+    .report-download-info {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .report-file-icon {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 48px;
+      height: 48px;
+      flex-shrink: 0;
+      border-radius: 10px;
+      background: #dcfce7;
+      color: #15803d;
+    }
+
+    .report-file-icon svg {
+      width: 25px;
+      height: 25px;
+    }
+
+    .report-download-text {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      min-width: 0;
+    }
+
+    .report-download-text strong {
+      font-size: 14px;
+      font-weight: 700;
+      color: #1f2937;
+    }
+
+    .report-download-text small {
+      font-size: 12px;
+      color: #64748b;
+      line-height: 1.5;
+    }
+
+    .report-download-text span {
+      font-size: 11px;
+      color: #64748b;
+    }
+
+    .report-download-btn {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      min-height: 46px;
+      padding: 12px 20px;
+      border: none;
+      border-radius: 9px;
+      background: #86198f;
+      color: #ffffff;
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background .2s ease,
+                  transform .2s ease,
+                  box-shadow .2s ease;
+    }
+
+    .report-download-btn svg {
+      width: 18px;
+      height: 18px;
+      transition: transform .2s ease;
+    }
+
+    .report-download-btn:hover {
+      background: #701a75;
+      box-shadow: 0 5px 15px rgba(134,25,143,.25);
+      transform: translateY(-1px);
+    }
+
+    .report-download-btn:hover svg {
+      transform: translateY(2px);
+    }
+
+    .report-download-btn:active {
+      transform: scale(.98);
+    }
+
+    .report-download-btn:focus-visible {
+      outline: 2px solid #c084fc;
+      outline-offset: 3px;
+    }
+
+    /* DARK MODE */
+
+    html.dark .report-download-footer {
+      background: #1c1a22;
+      border-color: #443e4b;
+    }
+
+    html.dark .report-file-icon {
+      background: rgba(34,197,94,.12);
+      color: #4ade80;
+    }
+
+    html.dark .report-download-text strong {
+      color: #f3f4f6;
+    }
+
+    html.dark .report-download-text small,
+    html.dark .report-download-text span {
+      color: #b4adbf;
+    }
+
+    /* MOBILE RESPONSIVE */
+
+    @media (max-width: 600px) {
+
+      .report-download-footer {
+        padding: 14px !important;
+        gap: 14px;
+      }
+
+      .report-download-btn {
+        min-height: 48px;
+      }
+
+      .report-file-icon {
+        width: 42px;
+        height: 42px;
+      }
+
+      .report-download-text strong {
+        font-size: 13px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .report-download-btn,
+      .report-download-btn svg {
+        transition: none;
+        transform: none !important;
+      }
+    }
+
+  `;
+
+  document.head.appendChild(style);
+
+})();
