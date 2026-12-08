@@ -21,9 +21,16 @@ Run:
 
 
 
+import json
 import os
 import datetime
 import math
+import smtplib
+import ssl
+import re
+import requests
+from email.message import EmailMessage
+from concurrent.futures import ThreadPoolExecutor
 
 import mysql.connector
 from flask import (Flask, render_template, jsonify, request, session,
@@ -34,19 +41,30 @@ import paho.mqtt.client as mqtt
 
 
 # ---------------------------------------------------------------------
-# Config (environment variables, with local defaults)
+# Config (direct VPS deployment)
 # ---------------------------------------------------------------------
 
 app = Flask(__name__)
 
-app.secret_key = "thermidity-dev-key-change-me"
+app.secret_key = os.environ.get("THERMIDITY_SECRET_KEY") or os.urandom(32)
 
+
+# Email and SMS settings
+SMTP_SERVER = 'smtp.gmail.com'
+SMTP_PORT = 587
+SENDER_EMAIL = 'evoluzn999@gmail.com'
+SENDER_NAME = 'Evoluzn Team'
+SENDER_PASSWORD = 'ewmjsmoehhhvnxuz'
+FAST2SMS_API_KEY ='bpNGDhrI3AEHXMJdzsiuPWlRTt10CjoUVYFfcg9m2qS8Z65kKy6VS3s1wGZTfEFC4n8boLtPlAcxOvkN'
+SMS_SENDER_ID = 'EVZIND'
+SMS_TEMPLATE_ID = '217514'
+SMS_ROUTE = 'dlt'
 
 # Database
 db_config = {
-    "host": "127.0.0.1",
-    "user":  "root",
-    "password": "root",
+    "host": 'localhost',
+    "user":  'root',
+    "password": 'root',
     "database":"thermidity_local",
     "port":3306,
     "autocommit":True
@@ -54,10 +72,10 @@ db_config = {
 
 
 # MQTT Broker Settings
-MQTT_BROKER = "evoluzn.org"
+MQTT_BROKER = 'evoluzn.org'
 MQTT_PORT = 18889
-MQTT_USER = "evzin_led"
-MQTT_PASS = "63I9YhMaXpa49Eb"
+MQTT_USER = 'evzin_led'
+MQTT_PASS = '63I9YhMaXpa49Eb'
 DEVICE_OFFLINE_TIMEOUT = 180
 
 
@@ -69,13 +87,7 @@ EXPECTED_PER_DAY = 1440         # 60s cadence -> 24*60 readings/day
 
 MAX_CHANNELS = 24
 TEMP_COLUMNS = [f"T{i}" for i in range(1, MAX_CHANNELS + 1)]
-LEGACY_CHANNELS = [("R1", "R-phase"), ("Y1", "Y-phase"), ("B1", "B-phase"), ("N", "Neutral")]
-
-EXT_TEMP_INDEX = None
-EXT_RH_INDEX = None
-EXT_TEMP_INDEX = int(EXT_TEMP_INDEX) if EXT_TEMP_INDEX is not None else None
-EXT_RH_INDEX = int(EXT_RH_INDEX) if EXT_RH_INDEX is not None else None
-
+SUPPORTED_CHANNELS = (4, 12, 24)
 
 def connect_db():
     """Connect to MySQL."""
@@ -107,7 +119,7 @@ def _to_float(v):
 
 def dew_point(temp_c, rh):
     """Magnus-formula dew point (degC) from air temperature and % RH."""
-    if temp_c is None or rh is None or rh <= 0:
+    if temp_c is None or rh is None or not math.isfinite(temp_c) or not math.isfinite(rh) or not 0 < rh <= 100 or not -45 <= temp_c <= 60:
         return None
     a, b = 17.62, 243.12
     g = math.log(rh / 100.0) + (a * temp_c) / (b + temp_c)
@@ -147,20 +159,8 @@ def create_tables():
             timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """
-    sensor_data = """
-        CREATE TABLE IF NOT EXISTS sensor_data (
-            id INT AUTO_INCREMENT PRIMARY KEY,
-            device_id VARCHAR(50),
-            R1 FLOAT, Y1 FLOAT, B1 FLOAT,
-            R2 FLOAT, Y2 FLOAT, B2 FLOAT,
-            R3 FLOAT, Y3 FLOAT, B3 FLOAT,
-            N FLOAT,
-            ext_temp FLOAT NULL,
-            ext_rh FLOAT NULL,
-            threshold INT,
-            timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
-        )
-    """
+
+
     t_cols_sql = ",\n            ".join(f"{col} FLOAT NULL" for col in TEMP_COLUMNS)
     sensor_datanew = f"""
         CREATE TABLE IF NOT EXISTS sensor_datanew (
@@ -171,6 +171,8 @@ def create_tables():
             N FLOAT NULL,
             R1 FLOAT NULL,
             R2 FLOAT NULL,
+            int_temp FLOAT NULL,
+            int_rh FLOAT NULL,
             ext_temp FLOAT NULL,
             ext_rh FLOAT NULL,
             threshold INT,
@@ -233,7 +235,7 @@ def create_tables():
         )
     """
 
-    tables = [user_table, device_table, sensor_data, sensor_datanew,
+    tables = [user_table, device_table, sensor_datanew,
               device_status, alert_temp, companies_email, companies_phone,
               channel_names]
 
@@ -241,10 +243,24 @@ def create_tables():
         for t in tables:
             cursor.execute(t)
 
+        cursor.execute("""CREATE TABLE IF NOT EXISTS notification_recipients (
+            company_key VARCHAR(255) PRIMARY KEY,
+            emails TEXT NOT NULL,
+            phones TEXT NOT NULL
+        )""")
+
         add_if_missing = [
+            ("sensor_datanew", "int_temp FLOAT NULL"),
+            ("sensor_datanew", "int_rh FLOAT NULL"),
+            ("sensor_datanew", "ext_temp FLOAT NULL"),
+            ("sensor_datanew", "ext_rh FLOAT NULL"),
             ("device_table", "threshold INT NULL"),
-            ("sensor_data", "ext_temp FLOAT NULL"),
-            ("sensor_data", "ext_rh FLOAT NULL"),
+            ("device_table", "email_enabled BOOLEAN DEFAULT FALSE"),
+            ("device_table", "sms_enabled BOOLEAN DEFAULT FALSE"),
+            ("alert_temp", "sms_sent_flag INT DEFAULT 0"),
+            ("alert_temp", "resolved_at DATETIME NULL"),
+            ("alert_temp", "notification_managed BOOLEAN DEFAULT FALSE"),
+            ("alert_temp", "last_notification_at DATETIME NULL"),
             ("user_table", "is_admin BOOLEAN DEFAULT FALSE"),
         ]
         for table, coldef in add_if_missing:
@@ -346,7 +362,7 @@ def get_registered_devices():
               ON LOWER(TRIM(u.company_name)) = LOWER(TRIM(d.company_name))
             WHERE d.is_active = 1 AND u.is_active = 1
         """)
-        return {row[0] for row in cursor.fetchall() if row and row[0]}
+        return {row[0] for row in cursor.fetchall() if row and row[0] and is_intellitemp(row[0])}
     except Exception as e:
         print(f"[mqtt] registered devices load failed: {e}")
         return set()
@@ -355,27 +371,20 @@ def get_registered_devices():
         conn.close()
 
 
+def is_intellitemp(name):
+    return name.startswith("IntelliTemp")
+
 def get_device_topics(name):
-    topics = [name, f"{name}/status", "iot/sensor/data"]
-    if name.startswith("WTS"):
-        topics.append("WTSAlert" + name[3:])
-    return topics
+    return [f"{name}/status"] if is_intellitemp(name) else []
 
 
-def get_device_from_topic(topic, payload_tokens=None):
-    base = topic.split("/")[0]
-    if base.startswith("WTSAlert"):
-        return "WTS" + base[len("WTSAlert"):]
-    if topic == "iot/sensor/data" and payload_tokens:
-        for tok in payload_tokens:
-            t = tok.strip()
-            if t in registered_devices:
-                return t
-        return payload_tokens[0].strip() if payload_tokens else None
-    return base or None
-
+def get_device_from_topic(topic):
+    base, sep, suffix = topic.partition("/")
+    return base if sep and suffix == "status" else None
 
 def subscribe_device(name):
+    if not is_intellitemp(name):
+        return
     registered_devices.add(name)
     if mqtt_client is not None and mqtt_client.is_connected():
         for topic in get_device_topics(name):
@@ -386,12 +395,28 @@ def subscribe_device(name):
 def unsubscribe_device(name):
     registered_devices.discard(name)
     if mqtt_client is not None and mqtt_client.is_connected():
-        for topic in [name, f"{name}/status"] + (["WTSAlert" + name[3:]] if name.startswith("WTS") else []):
+        for topic in get_device_topics(name):
             try:
                 mqtt_client.unsubscribe(topic)
                 print(f"[mqtt] unsubscribed -> {topic}")
             except Exception:
                 pass
+
+
+def device_is_online(device_id):
+    conn = connect_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT device_status FROM device_status WHERE device_id=%s ORDER BY last_update DESC LIMIT 1", (device_id,))
+        status = cur.fetchone()
+        if not status or status[0].lower() != "online":
+            return False
+        cur.execute("SELECT timestamp FROM sensor_datanew WHERE device_id=%s ORDER BY timestamp DESC LIMIT 1", (device_id,))
+        row = cur.fetchone()
+        return bool(row and 0 <= (datetime.datetime.now() - row[0]).total_seconds() <= DEVICE_OFFLINE_TIMEOUT)
+    finally:
+        cur.close()
+        conn.close()
 
 
 def get_threshold(device_id):
@@ -467,6 +492,13 @@ def api_set_threshold():
             "message": "Device access denied"
         }), 403
 
+    if not is_intellitemp(device_id):
+        return jsonify(status="error", message="Use the WTS backend for this device", mqtt_published=False), 409
+    if not device_is_online(device_id):
+        return jsonify(status="error", message="Device offline or no recent readings", mqtt_published=False), 409
+    if mqtt_client is None or not mqtt_client.is_connected():
+        return jsonify(status="error", message="MQTT broker disconnected", mqtt_published=False), 503
+
     # Save threshold in database
     if not set_threshold(device_id, threshold):
         return jsonify({
@@ -474,10 +506,31 @@ def api_set_threshold():
             "message": "Database update failed"
         }), 500
 
+    # Synchronize the saved threshold with the physical device.
+    topic = f"{device_id}/control"
+    message = f"thresholdTempForAlert:{threshold}"
+    published = False
+    try:
+        if mqtt_client is None or not mqtt_client.is_connected():
+            raise RuntimeError("MQTT client disconnected")
+        info = mqtt_client.publish(topic, message, qos=0, retain=False)
+        if info.rc != mqtt.MQTT_ERR_SUCCESS:
+            raise RuntimeError(f"MQTT publish rc={info.rc}")
+        info.wait_for_publish(timeout=5)
+        published = info.is_published()
+        if not published:
+            raise RuntimeError("MQTT publish timed out")
+        print(f"[mqtt -> control] {topic}: {message}")
+    except Exception as exc:
+        print(f"[mqtt] threshold publish failed for {device_id}: {exc}")
+
     return jsonify({
         "status": "success",
         "device_id": device_id,
-        "threshold": threshold
+        "threshold": threshold,
+        "mqtt_published": published,
+        "message": ("Threshold saved and MQTT command published; device acknowledgement not verified" if published else
+                    "Threshold saved in database; MQTT command not confirmed. Retry when connected.")
     })
 # ---------------------------------------------------------------------
 # Editable panel-connection (channel) names
@@ -565,27 +618,28 @@ def api_set_channel_name():
 
 
 def insert_sensor_datanew(device_id, channel_count, temps, neutral_val,
-                          r1, r2, ext_temp, ext_rh, threshold):
+                          r1, r2, ext_temp, ext_rh, threshold, int_temp=None, int_rh=None):
     """Insert a 4/12/24-channel reading (with Neutral N, relays R1/R2,
     relative temp, and relative humidity) into sensor_datanew."""
     conn = connect_db()
     cursor = conn.cursor()
     padded_temps = (temps + [None] * MAX_CHANNELS)[:MAX_CHANNELS]
     cols = ["device_id", "channel_count"] + TEMP_COLUMNS + [
-        "N", "R1", "R2", "ext_temp", "ext_rh", "threshold", "timestamp"
+        "N", "R1", "R2", "int_temp", "int_rh", "ext_temp", "ext_rh", "threshold", "timestamp"
     ]
     placeholders = ", ".join(["%s"] * len(cols))
     col_list = ", ".join(cols)
     values = (
         [device_id, channel_count]
         + padded_temps
-        + [neutral_val, r1, r2, ext_temp, ext_rh, threshold, datetime.datetime.now()]
+        + [neutral_val, r1, r2, int_temp, int_rh, ext_temp, ext_rh, threshold, datetime.datetime.now()]
     )
     try:
         cursor.execute(f"INSERT INTO sensor_datanew ({col_list}) VALUES ({placeholders})", values)
         conn.commit()
     except mysql.connector.Error as e:
         print(f"[db] insert_sensor_datanew error: {e}")
+        raise
     finally:
         cursor.close()
         conn.close()
@@ -611,116 +665,478 @@ def save_device_status(device_id, status):
 
 
 
-def _parse_channel_payload(raw_tokens):
-    """
-    Total temperature points include Neutral.
-
-    4-channel  = T1 to T3  + N
-    12-channel = T1 to T11 + N
-    24-channel = T1 to T23 + N
-
-    Optional additional fields:
-    R1, R2, ext_temp, ext_rh
-    """
-
-    floats = [_to_float(x) for x in raw_tokens]
-    total = len(floats)
-
-    for ch in (4, 12, 24):
-
-        # Temperature readings only
-        if total == ch:
-
-            temps = floats[:ch - 1]
-            neutral_val = floats[ch - 1]
-
-            return (
-                ch,
-                temps,
-                neutral_val,
-                None,
-                None,
-                None,
-                None
-            )
-
-        # Temperature readings + relays + environment
-        if total == ch + 4:
-
-            temps = floats[:ch - 1]
-            neutral_val = floats[ch - 1]
-
-            r1, r2, ext_temp, ext_rh = floats[ch:ch + 4]
-
-            return (
-                ch,
-                temps,
-                neutral_val,
-                r1,
-                r2,
-                ext_temp,
-                ext_rh
-            )
-
-        # Temperature readings + external temp/humidity
-        if total == ch + 2:
-
-            temps = floats[:ch - 1]
-            neutral_val = floats[ch - 1]
-
-            ext_temp, ext_rh = floats[ch:ch + 2]
-
-            return (
-                ch,
-                temps,
-                neutral_val,
-                None,
-                None,
-                ext_temp,
-                ext_rh
-            )
-
-    raise ValueError(
-        f"Unsupported MQTT payload: {total} values"
+def _parse_channel_payload(payload, device_id, expected_count):
+    """Four environmental fields followed by channel readings and WIFI."""
+    frame = payload.strip()
+    if not (frame.startswith("{") and frame.endswith("}")):
+        raise ValueError("Missing IntelliTemp frame delimiters")
+    match = re.fullmatch(
+        r"device_id:([^:]+):([^:]+):(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}):(.+)",
+        frame[1:-1].strip(),
     )
+    if not match or match.group(1) != device_id:
+        raise ValueError("Invalid IntelliTemp header or device ID mismatch")
+    fields = [x.strip() for x in match.group(4).split(":")]
+    if len(fields) < 4 or fields[-1].upper() != "WIFI":
+        raise ValueError("Invalid IntelliTemp status trailer")
+    if expected_count not in SUPPORTED_CHANNELS:
+        raise ValueError("Unsupported registered channel count")
+    if len(fields) != expected_count + 5:
+        raise ValueError(f"Expected {expected_count} channels and four environmental fields")
+    header = [_to_float(x) for x in fields[:4]]
+    if any(x is None or not math.isfinite(x) for x in header):
+        raise ValueError("Invalid environmental reading")
+    int_temp, int_rh, ext_temp, ext_rh = header
+    readings = [_to_float(x) for x in fields[4:-1]]
+    if any(x is None or not math.isfinite(x) for x in readings):
+        raise ValueError("Invalid temperature reading")
+    return expected_count, readings[:-1], readings[-1], None, None, ext_temp, ext_rh, int_temp, int_rh
+
+
+def registered_channel_count(device_id):
+    conn = connect_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT device_type FROM device_table WHERE device_name=%s AND is_active=1", (device_id,))
+        row = cur.fetchone()
+        return int(row[0]) if row else None
+    finally:
+        cur.close()
+        conn.close()
+
+# Notification providers (configure on the server, never in public GitHub).
+notification_pool = ThreadPoolExecutor(max_workers=4)
+
+
+
+def notification_delivery(alert_id, device, details, message, emails, phones):
+
+    # ==================================================
+    # INITIALIZE NOTIFICATION STATUS
+    # ==================================================
+
+    device_id = device["device_name"]
+    company_key = device["company_name"].strip().lower()
+
+    results = {
+        "mail_sent_flag": 0,
+        "sms_sent_flag": 0
+    }
+
+    email_status = "NO_RECIPIENTS"
+    sms_status = "NO_RECIPIENTS"
+
+    email_error = None
+    sms_error = None
+
+    email_sent_at = None
+    sms_sent_at = None
+
+    email_success_count = 0
+
+    # ==================================================
+    # SEND EMAIL NOTIFICATION
+    # ==================================================
+
+    if emails:
+        try:
+            with app.app_context():
+                html = render_template(
+                    "alert.html",
+                    device_name=device_id,
+                    location=device["device_location"],
+                    device_unit=device["device_unit"],
+                    exceeded_phases=details,
+                    threshold=message
+                )
+
+            with smtplib.SMTP(
+                SMTP_SERVER,
+                SMTP_PORT,
+                timeout=20
+            ) as server:
+
+                server.starttls(
+                    context=ssl.create_default_context()
+                )
+
+                server.login(
+                    SENDER_EMAIL,
+                    SENDER_PASSWORD
+                )
+
+                for address in emails:
+                    try:
+                        msg = EmailMessage()
+
+                        msg["From"] = (
+                            f"{SENDER_NAME} <{SENDER_EMAIL}>"
+                        )
+
+                        msg["To"] = address
+
+                        msg["Subject"] = (
+                            f"Thermidity temperature alert: {device_id}"
+                        )
+
+                        msg.set_content(
+                            message + "\n" + details
+                        )
+
+                        msg.add_alternative(
+                            html,
+                            subtype="html"
+                        )
+
+                        server.send_message(msg)
+
+                        email_success_count += 1
+                        email_sent_at = datetime.datetime.now()
+
+                        print(
+                            f"[EMAIL] Accepted for {address}"
+                        )
+
+                    except Exception as exc:
+                        email_error = type(exc).__name__
+
+                        print(
+                            f"[EMAIL] Failed for {address}: "
+                            f"{email_error}"
+                        )
+
+        except Exception as exc:
+            email_error = type(exc).__name__
+
+            print(f"[EMAIL] Failed: {email_error}")
+
+        if email_success_count == len(emails):
+            email_status = "SENT"
+            results["mail_sent_flag"] = 1
+            email_error = None
+
+        elif email_success_count > 0:
+            email_status = "PARTIAL"
+
+        else:
+            email_status = "FAILED"
+
+    elif not device.get("email_enabled", True):
+        email_status = "DISABLED"
+
+    # ==================================================
+    # SEND SMS NOTIFICATION
+    # ==================================================
+
+    if phones:
+        try:
+            response = requests.get(
+                "https://www.fast2sms.com/dev/bulkV2",
+                params={
+                    "authorization": FAST2SMS_API_KEY,
+                    "route": SMS_ROUTE,
+                    "sender_id": SMS_SENDER_ID,
+                    "message": SMS_TEMPLATE_ID,
+                    "numbers": ",".join(phones),
+
+                    "variables_values": (
+                        "High Temperature DETECTED|"
+                        + device_id
+                        + "|"
+                        + datetime.datetime.now().strftime(
+                            "%d %b %Y %H:%M:%S"
+                        )
+                    )
+                },
+                timeout=15
+            )
+
+            response.raise_for_status()
+
+            response_data = response.json()
+
+            if response_data.get("return") is not True:
+                raise ValueError("Fast2SMS rejected the request")
+
+            results["sms_sent_flag"] = 1
+
+            sms_status = "SENT"
+            sms_sent_at = datetime.datetime.now()
+
+            print(
+                f"[SMS] Accepted for device {device_id}"
+            )
+
+        except Exception as exc:
+            sms_status = "FAILED"
+            sms_error = type(exc).__name__
+
+            print(f"[SMS] Failed: {sms_error}")
+
+    elif not device.get("sms_enabled", True):
+        sms_status = "DISABLED"
+
+    # ==================================================
+    # UPDATE DATABASE
+    # ==================================================
+
+    conn = connect_db()
+    cur = conn.cursor()
+
+    try:
+
+        # Update alert_temp table
+        cur.execute("""
+            UPDATE alert_temp
+            SET
+                mail_sent_flag = %s,
+                sms_sent_flag = %s,
+                last_notification_at = NOW()
+            WHERE id = %s
+        """, (
+            results["mail_sent_flag"],
+            results["sms_sent_flag"],
+            alert_id
+        ))
+
+        # Update notification_recipients table
+        cur.execute("""
+            UPDATE notification_recipients
+            SET
+                email_status = %s,
+                sms_status = %s,
+
+                email_sent_at = COALESCE(
+                    %s, email_sent_at
+                ),
+
+                sms_sent_at = COALESCE(
+                    %s, sms_sent_at
+                ),
+
+                email_error = %s,
+                sms_error = %s,
+                last_device_id = %s,
+                updated_at = NOW()
+
+            WHERE company_key = %s
+        """, (
+            email_status,
+            sms_status,
+            email_sent_at,
+            sms_sent_at,
+            email_error,
+            sms_error,
+            device_id,
+            company_key
+        ))
+
+        conn.commit()
+
+        # Notification summary
+        print("=" * 50)
+        print("[NOTIFICATION STATUS]")
+        print(f"Company : {company_key}")
+        print(f"Device  : {device_id}")
+        print(f"Alert ID: {alert_id}")
+        print(f"Email   : {email_status}")
+        print(f"SMS     : {sms_status}")
+        print("=" * 50)
+
+    except Exception as exc:
+        conn.rollback()
+
+        print(
+            "[DATABASE] Notification status update failed:",
+            type(exc).__name__
+        )
+
+    finally:
+        cur.close()
+        conn.close()
+
+
+def maybe_raise_alert(dev, values, threshold):
+    valid = {k:v for k,v in values.items() if v is not None and math.isfinite(v)}
+    high = {k:v for k,v in valid.items() if v >= threshold}
+    conn = connect_db()
+    cur = conn.cursor(dictionary=True)
+    job = None
+    try:
+        conn.start_transaction()
+        cur.execute("SELECT * FROM device_table WHERE device_name=%s AND is_active=1 FOR UPDATE", (dev,))
+        device = cur.fetchone()
+        if not device:
+            return
+        cur.execute("SELECT id FROM alert_temp WHERE device_name=%s AND notification_managed=1 AND resolved_at IS NULL", (dev,))
+        active = cur.fetchall()
+        if not high:
+            if len(valid) == len(values):
+                cur.execute("UPDATE alert_temp SET resolved_at=NOW() WHERE device_name=%s AND notification_managed=1 AND resolved_at IS NULL", (dev,))
+            conn.commit()
+            return
+        if active:
+            conn.commit()
+            return
+        cur.execute("SELECT channel_key,custom_name FROM channel_names WHERE device_id=%s", (dev,))
+        names = {r["channel_key"]:r["custom_name"] for r in cur.fetchall()}
+        details = ", ".join(f"{names.get(k,k)} ({v:g}°C)" for k,v in high.items())
+        message = f"Temperature reached or exceeded {threshold:g}°C"
+        cur.execute("INSERT INTO alert_temp (device_name,message,exceeded_phases,notification_managed) VALUES (%s,%s,%s,1)", (dev,message,", ".join(high)))
+        alert_id = cur.lastrowid
+        emails, phones = [], []
+        company = device["company_name"]
+        contacts = load_notification_recipients(cur, company)
+        if device["email_enabled"] and SENDER_EMAIL and SENDER_PASSWORD:
+            emails = contacts["emails"]
+        if device["sms_enabled"] and FAST2SMS_API_KEY:
+            phones = contacts["phones"]
+        conn.commit()
+        job = (alert_id, device, details, message, emails, phones)
+    finally:
+        conn.rollback(); cur.close(); conn.close()
+    if job:
+        print(f"[alert] {dev}: {message}; email recipients={len(job[-2])}, SMS recipients={len(job[-1])}")
+        notification_pool.submit(notification_delivery, *job)
+
+def normalize_notification_phone(value):
+    value = re.sub(r"[\s-]", "", value)
+    if value.startswith("+91"):
+        value = value[3:]
+    return value if re.fullmatch(r"[6-9][0-9]{9}", value) else None
+
+
+def load_notification_recipients(cur, company):
+    cur.execute("SELECT emails, phones FROM notification_recipients WHERE company_key=%s", (company.strip().lower(),))
+    row = cur.fetchone()
+    if row:
+        return {"emails": json.loads(row["emails"]), "phones": json.loads(row["phones"])}
+    cur.execute("SELECT email_id FROM companies_email WHERE LOWER(TRIM(company_name))=LOWER(TRIM(%s))", (company,))
+    emails = sorted({r["email_id"].strip().lower() for r in cur.fetchall() if r["email_id"]})
+    cur.execute("SELECT mobile_number FROM companies_phone WHERE LOWER(TRIM(company_name))=LOWER(TRIM(%s))", (company,))
+    phones = sorted({n for r in cur.fetchall() if (n := normalize_notification_phone(r["mobile_number"] or ""))})
+    return {"emails": emails, "phones": phones}
+
+
+@app.route("/api/notification-recipients/<device_id>", methods=["GET", "POST"])
+def notification_recipients(device_id):
+    email = session.get("email")
+    if not email or not is_admin(email):
+        return jsonify(error="Administrator required"), 403
+    device = next((d for d in visible_devices(email) if d["device_name"] == device_id), None)
+    if not device:
+        return jsonify(error="Device not accessible"), 403
+    company = device["company_name"]
+    conn = connect_db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        if request.method == "POST":
+            data = request.get_json(silent=True) or {}
+            emails, phones = data.get("emails"), data.get("phones")
+            if any(not isinstance(v, list) or len(v) > 100 or any(not isinstance(x, str) for x in v) for v in (emails, phones)):
+                return jsonify(error="Invalid recipient list (maximum 100 per type)"), 400
+            emails = [x.strip().lower() for x in emails if x.strip()]
+            if any(len(x)>254 or not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", x) for x in emails):
+                return jsonify(error="Enter valid email addresses"), 400
+            phones = [normalize_notification_phone(x) for x in phones if x.strip()]
+            if None in phones:
+                return jsonify(error="Enter valid Indian mobile numbers"), 400
+            cur.execute("""INSERT INTO notification_recipients (company_key, emails, phones)
+                VALUES (%s,%s,%s) ON DUPLICATE KEY UPDATE emails=VALUES(emails), phones=VALUES(phones)""",
+                (company.strip().lower(), json.dumps(sorted(set(emails))), json.dumps(sorted(set(phones)))))
+            conn.commit()
+        return jsonify(company=company, **load_notification_recipients(cur, company))
+    finally:
+        cur.close()
+        conn.close()
+
+
+@app.route("/api/notifications/<device_id>", methods=["GET", "POST"])
+def notification_settings(device_id):
+    email = session.get("email")
+    if not email or not is_admin(email):
+        return jsonify(error="Administrator required"), 403
+    if device_id not in {d["device_name"] for d in visible_devices(email)}:
+        return jsonify(error="Device not accessible"), 403
+    conn = connect_db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        if request.method == "POST":
+            data = request.get_json(silent=True) or {}
+            if any(type(data.get(k)) is not bool for k in ("email_enabled", "sms_enabled")):
+                return jsonify(error="Invalid settings"), 400
+            cur.execute("UPDATE device_table SET email_enabled=%s,sms_enabled=%s WHERE device_name=%s",
+                        (data["email_enabled"],data["sms_enabled"],device_id))
+            conn.commit()
+        cur.execute("SELECT email_enabled,sms_enabled FROM device_table WHERE device_name=%s", (device_id,))
+        row = cur.fetchone()
+        return jsonify({k:bool(v) for k,v in row.items()})
+    finally:
+        cur.close(); conn.close()
 
 
 def handle_reading(dev, payload):
     """Parse incoming MQTT payload and store into sensor_datanew."""
-    tokens = [t.strip() for t in payload.split(":")]
-    if dev not in tokens:
-        return
-    i = tokens.index(dev)
-    after_id = tokens[i + 1:]
-    if not after_id:
-        return
-
-    if not any(_to_float(x) is not None for x in after_id):
-        status = after_id[0].strip()
-        if status:
-            save_device_status(dev, status)
-        return
-
-    ch_count, temps, neutral_val, r1, r2, ext_temp, ext_rh = _parse_channel_payload(after_id)
+    ch_count, temps, neutral_val, r1, r2, ext_temp, ext_rh, int_temp, int_rh = _parse_channel_payload(payload, dev, registered_channel_count(dev))
+    if registered_channel_count(dev) != ch_count:
+        raise ValueError(f"Registered channel count does not match payload ({ch_count})")
+    threshold = get_threshold(dev)
     insert_sensor_datanew(
-        dev, ch_count, temps, neutral_val, r1, r2, ext_temp, ext_rh, get_threshold(dev)
+        dev, ch_count, temps, neutral_val, r1, r2, ext_temp, ext_rh, threshold, int_temp, int_rh
     )
+    try:
+        maybe_raise_alert(dev, dict(zip(TEMP_COLUMNS[:ch_count-1] + ["N"], temps + [neutral_val])), threshold)
+    except Exception as exc:
+        print("[notification] alert processing failed:", type(exc).__name__)
     save_device_status(dev, "online")
     print(f"[mqtt -> sensor_datanew] {dev} ({ch_count}ch): T1={temps[0]} N={neutral_val} "
-          f"R1={r1} R2={r2} extT={ext_temp} extRH={ext_rh}")
+          f"SHTC3={int_temp}C/{int_rh}% AM2305B={ext_temp}C/{ext_rh}%")
 
 
 def on_message(client, userdata, msg):
     try:
-        topic = msg.topic
-        if topic.endswith("/control") or topic.startswith("WTSAlert"):
-            return
-        payload = msg.payload.decode(errors="ignore").strip("{} ")
-        tokens = [t.strip() for t in payload.split(":")]
-        dev = get_device_from_topic(topic, tokens)
+        dev = get_device_from_topic(msg.topic)
+
         if not dev or dev not in registered_devices:
             return
+
+        payload = msg.payload.decode("utf-8").strip()
+
+        print(f"[MQTT RAW] {msg.topic}: {payload!r}")
+
+        # ---- Handle Threshold Acknowledgement ----
+        if "thresholdTempForAlert is updated" in payload:
+            if not msg.retain:
+                updated_threshold = payload.rstrip("}").split(":")[-1].strip()
+
+                print(
+                    f"[MQTT ACK] {dev} | "
+                    f"Threshold successfully updated to {updated_threshold}°C"
+                )
+
+            return
+
+        # ---- Handle Online / Offline Status ----
+        status = re.fullmatch(
+            r"\{([^:]+):(online|offline)\}",
+            payload,
+            re.IGNORECASE
+        )
+
+        if status:
+            if status.group(1) == dev:
+                if status.group(2).lower() == "offline" or not msg.retain:
+                    save_device_status(dev, status.group(2).lower())
+
+            return
+
+        # ---- Ignore Retained Sensor Data ----
+        if msg.retain:
+            return
+
+        # ---- Process Live Sensor Readings ----
         handle_reading(dev, payload)
+
     except Exception as e:
         print(f"[mqtt] on_message error: {e!r}")
 
@@ -736,7 +1152,6 @@ def connect_mqtt():
         registered_devices.clear()
         registered_devices.update(devices)
         print(f"[mqtt] connected - devices: {sorted(devices)}")
-        client.subscribe("iot/sensor/data", qos=0)
         for d in sorted(devices):
             for topic in get_device_topics(d):
                 client.subscribe(topic, qos=0)
@@ -1018,7 +1433,7 @@ def api_history():
         meta.get("device_type") or 4
     )
 
-    if channel_count not in (4, 10, 12, 24):
+    if channel_count not in SUPPORTED_CHANNELS:
         return jsonify({
             "error": "Unsupported channel configuration"
         }), 400
@@ -1110,7 +1525,7 @@ def api_device():
     today_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0).strftime("%Y-%m-%d %H:%M:%S")
     now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S")
     select_cols = ", ".join(["timestamp", "channel_count"] + TEMP_COLUMNS + [
-        "N", "R1", "R2", "ext_temp", "ext_rh", "threshold"
+        "N", "R1", "R2", "int_temp", "int_rh", "ext_temp", "ext_rh", "threshold"
     ])
     conn = connect_db()
     cursor = conn.cursor(dictionary=True)
@@ -1160,25 +1575,28 @@ def api_device():
         for r in rows
     ]
 
-    temps = [_to_float(r["ext_temp"]) for r in rows if _to_float(r["ext_temp"]) is not None]
-    rhs = [_to_float(r["ext_rh"]) for r in rows if _to_float(r["ext_rh"]) is not None]
-    fitted = bool(latest) and _to_float(latest["ext_rh"]) is not None
-    if fitted:
-        t, rh = _to_float(latest["ext_temp"]), _to_float(latest["ext_rh"])
-        dews = [dew_point(_to_float(r["ext_temp"]), _to_float(r["ext_rh"])) for r in rows]
-        dews = [d for d in dews if d is not None]
-        environment = {
-            "fitted": True,
-            "temperature": t, "humidity": rh, "dew_point": dew_point(t, rh),
-            "temp_min": min(temps) if temps else None, "temp_max": max(temps) if temps else None,
-            "rh_min": min(rhs) if rhs else None, "rh_max": max(rhs) if rhs else None,
-            "dew_min": min(dews) if dews else None, "dew_max": max(dews) if dews else None,
-            "history": [{"t": ts_str(r["timestamp"])[11:16],
-                         "temp": _to_float(r["ext_temp"]), "rh": _to_float(r["ext_rh"]),
-                         "dew": dew_point(_to_float(r["ext_temp"]), _to_float(r["ext_rh"]))} for r in rows],
-        }
-    else:
-        environment = {"fitted": False}
+    def sensor_environment(temp_key, rh_key, sensor):
+        def pair(row):
+            t, rh = _to_float(row.get(temp_key)), _to_float(row.get(rh_key))
+            # Preserve received zero values; only missing or invalid readings are unavailable.
+            if t is None or rh is None or not math.isfinite(t) or not math.isfinite(rh) or not 0 <= rh <= 100:
+                return None, None
+            return t, rh
+        t, rh = pair(latest or {})
+        hist = []
+        for row in rows:
+            x, y = pair(row)
+            hist.append({"t": ts_str(row["timestamp"])[11:16], "temp": x, "rh": y, "dew": dew_point(x, y)})
+        result = {"sensor": sensor, "fitted": t is not None, "temperature": t, "humidity": rh, "dew_point": dew_point(t, rh), "history": hist}
+        for key in ("temp", "rh", "dew"):
+            vals = [r[key] for r in hist if r[key] is not None]
+            result[key + "_min"] = min(vals) if vals else None
+            result[key + "_max"] = max(vals) if vals else None
+        return result
+
+    internal = sensor_environment("int_temp", "int_rh", "SHTC3")
+    external = sensor_environment("ext_temp", "ext_rh", "AM2305B")
+    environment = {**external, "internal": internal, "external": external}
 
     relays = {
         "R1": _to_float(latest["R1"]) if latest else None,
@@ -1258,142 +1676,435 @@ def api_device():
 @app.route("/admin", methods=["GET"])
 def admin_page():
     email = session.get("email")
+
     if not email:
         return redirect(url_for("login"))
 
     _, user_company = get_user_company()
-    requested_company = (request.args.get("company") or "").strip()
-    prefill_company = requested_company or user_company or ""
+
+    admin = is_admin(email)
+
+    if not admin and not has_access(email):
+        return "Forbidden", 403
+
+    requested_company = (
+        request.args.get("company") or ""
+    ).strip()
+
+    if not admin:
+        if not user_company:
+            return "Company not found", 403
+
+        if requested_company and (
+            requested_company.lower()
+            != user_company.strip().lower()
+        ):
+            return "Company access denied", 403
+
+        prefill_company = user_company
+    else:
+        prefill_company = (
+            requested_company or user_company or ""
+        )
 
     try:
         return render_template(
             "admin.html",
             company_name=prefill_company,
             user_email=email,
-            is_admin=is_admin(email),
+            is_admin=admin,
         )
+
     except TemplateNotFound:
         return "admin.html missing from templates/.", 500
 
 
 @app.route("/add_admin", methods=["POST"])
 def add_admin():
+
+    # ==========================================
+    # LOGIN AND COMPANY ACCESS VALIDATION
+    # ==========================================
+
+    email = session.get("email")
+
+    if not email:
+        return jsonify(
+            status="error",
+            message="Login required"
+        ), 401
+
+    admin = is_admin(email)
+
+    if not admin and not has_access(email):
+        return jsonify(
+            status="error",
+            message="Access denied"
+        ), 403
+
     data = request.get_json(silent=True) or {}
-    company_name = (data.get("company_name") or "").strip()
+
+    company_name = (
+        data.get("company_name") or ""
+    ).strip()
+
+    _, own_company = get_user_company()
+
+    # Non-admin users must belong to a company
+    if not admin and not own_company:
+        return jsonify(
+            status="error",
+            message="Company not found"
+        ), 403
+
+    # Restrict company users to their own company
+    if own_company:
+
+        if company_name and (
+            own_company.strip().lower()
+            != company_name.lower()
+        ):
+            return jsonify(
+                status="error",
+                message="Company not accessible"
+            ), 403
+
+        company_name = own_company.strip()
+
+    # ==========================================
+    # DEVICE REGISTRATION DATA
+    # ==========================================
+
     device_data = data.get("device_data")
     device_duration = data.get("device_duration")
     emails = data.get("emails") or []
     mobiles = data.get("mobiles") or []
 
-    threshold_mode = (data.get("threshold_mode") or "individual").strip().lower()
+    threshold_mode = (
+        data.get("threshold_mode") or "individual"
+    ).strip().lower()
+
     try:
-        global_threshold = int(data.get("global_threshold")) if data.get("global_threshold") not in (None, "") else None
+        global_threshold = (
+            int(data.get("global_threshold"))
+            if data.get("global_threshold") not in (None, "")
+            else None
+        )
     except (TypeError, ValueError):
         global_threshold = None
 
     if not company_name or not device_data:
-        return jsonify({"status": "error", "message": "Missing company name or device data"}), 400
+        return jsonify({
+            "status": "error",
+            "message": "Missing company name or device data"
+        }), 400
 
     conn = connect_db()
     cursor = conn.cursor(dictionary=True)
+
     try:
+
         added, duplicates = [], []
+
+        # ==========================================
+        # REGISTER DEVICES
+        # ==========================================
+
         for d in device_data:
+
             dtype = d.get("device_type")
             dname = (d.get("device_name") or "").strip()
-            if not dtype or not dname:
+
+            if (
+                str(dtype) not in {"4", "12", "24"}
+                or not is_intellitemp(dname)
+            ):
                 continue
 
             if threshold_mode == "global":
                 threshold = global_threshold
             else:
                 try:
-                    threshold = int(d.get("threshold")) if d.get("threshold") not in (None, "") else None
+                    threshold = (
+                        int(d.get("threshold"))
+                        if d.get("threshold") not in (None, "")
+                        else None
+                    )
                 except (TypeError, ValueError):
                     threshold = None
-            location = (d.get("location") or "").strip() or None
 
-            cursor.execute("SELECT company_name FROM device_table WHERE device_name=%s", (dname,))
+            location = (
+                d.get("location") or ""
+            ).strip() or None
+
+            # Check duplicate device
+            cursor.execute(
+                """
+                SELECT company_name
+                FROM device_table
+                WHERE device_name=%s
+                """,
+                (dname,)
+            )
+
             if cursor.fetchone():
                 duplicates.append(dname)
                 continue
-            cursor.execute("""INSERT INTO device_table
-                              (company_name, device_type, device_name, graph_duration, threshold, device_location)
-                              VALUES (%s,%s,%s,%s,%s,%s)""",
-                           (company_name, dtype, dname, device_duration, threshold, location))
-            cursor.execute("""INSERT INTO device_status (device_id, device_status, last_update)
-                              VALUES (%s,'offline',NOW())""", (dname,))
+
+            # Insert device
+            cursor.execute(
+                """
+                INSERT INTO device_table
+                (
+                    company_name,
+                    device_type,
+                    device_name,
+                    graph_duration,
+                    threshold,
+                    device_location
+                )
+                VALUES (%s,%s,%s,%s,%s,%s)
+                """,
+                (
+                    company_name,
+                    dtype,
+                    dname,
+                    device_duration,
+                    threshold,
+                    location
+                )
+            )
+
+            # Initialize device status
+            cursor.execute(
+                """
+                INSERT INTO device_status
+                (
+                    device_id,
+                    device_status,
+                    last_update
+                )
+                VALUES (%s,'offline',NOW())
+                """,
+                (dname,)
+            )
+
             added.append(dname)
 
+        # ==========================================
+        # REGISTER COMPANY EMAILS
+        # ==========================================
+
         for em in emails:
+
             em = (em or "").strip()
+
             if not em:
                 continue
-            cursor.execute("""INSERT INTO companies_email (company_name, email_id)
-                              SELECT %s, %s FROM DUAL WHERE NOT EXISTS (
-                                  SELECT 1 FROM companies_email
-                                  WHERE LOWER(TRIM(company_name))=LOWER(TRIM(%s))
-                                    AND LOWER(TRIM(email_id))=LOWER(TRIM(%s)))""",
-                           (company_name, em, company_name, em))
+
+            cursor.execute(
+                """
+                INSERT INTO companies_email
+                (company_name, email_id)
+
+                SELECT %s, %s FROM DUAL
+
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM companies_email
+
+                    WHERE LOWER(TRIM(company_name))
+                        = LOWER(TRIM(%s))
+
+                    AND LOWER(TRIM(email_id))
+                        = LOWER(TRIM(%s))
+                )
+                """,
+                (
+                    company_name,
+                    em,
+                    company_name,
+                    em
+                )
+            )
+
+        # ==========================================
+        # REGISTER COMPANY MOBILE NUMBERS
+        # ==========================================
 
         for mob in mobiles:
+
             mob = (mob or "").strip()
+
             if not mob:
                 continue
-            cursor.execute("""INSERT INTO companies_phone (company_name, mobile_number)
-                              SELECT %s, %s FROM DUAL WHERE NOT EXISTS (
-                                  SELECT 1 FROM companies_phone
-                                  WHERE LOWER(TRIM(company_name))=LOWER(TRIM(%s))
-                                    AND TRIM(mobile_number)=TRIM(%s))""",
-                           (company_name, mob, company_name, mob))
+
+            cursor.execute(
+                """
+                INSERT INTO companies_phone
+                (company_name, mobile_number)
+
+                SELECT %s, %s FROM DUAL
+
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM companies_phone
+
+                    WHERE LOWER(TRIM(company_name))
+                        = LOWER(TRIM(%s))
+
+                    AND TRIM(mobile_number)
+                        = TRIM(%s)
+                )
+                """,
+                (
+                    company_name,
+                    mob,
+                    company_name,
+                    mob
+                )
+            )
 
         conn.commit()
 
+        # ==========================================
+        # SUBSCRIBE NEW DEVICES TO MQTT
+        # ==========================================
+
         for dname in added:
+
             try:
                 subscribe_device(dname)
+
             except Exception as e:
-                print(f"[mqtt] subscribe after register failed for {dname}: {e}")
+                print(
+                    f"[mqtt] subscribe after register "
+                    f"failed for {dname}: {e}"
+                )
+
+        # ==========================================
+        # RETURN REGISTRATION RESPONSE
+        # ==========================================
 
         if duplicates and not added:
-            return jsonify({"status": "error",
-                            "message": "Already registered: " + ", ".join(duplicates)}), 409
-        msg = f"{len(added)} device(s) registered successfully!"
+
+            return jsonify({
+                "status": "error",
+                "message": (
+                    "Already registered: "
+                    + ", ".join(duplicates)
+                )
+            }), 409
+
+        msg = (
+            f"{len(added)} device(s) "
+            "registered successfully!"
+        )
+
         if duplicates:
-            msg += " Skipped (already registered): " + ", ".join(duplicates)
-        return jsonify({"status": "success", "message": msg,
-                        "added": len(added), "duplicates": duplicates})
+            msg += (
+                " Skipped (already registered): "
+                + ", ".join(duplicates)
+            )
+
+        return jsonify({
+            "status": "success",
+            "message": msg,
+            "added": len(added),
+            "duplicates": duplicates
+        })
+
     except mysql.connector.Error as e:
+
         conn.rollback()
-        return jsonify({"status": "error", "message": f"Database error: {e}"}), 500
+
+        print(f"[db] device registration error: {e}")
+
+        return jsonify({
+            "status": "error",
+            "message": "Database error during device registration"
+        }), 500
+
     finally:
+
         cursor.close()
         conn.close()
-
 
 @app.route("/delete_device/<device_name>", methods=["DELETE"])
 def delete_device(device_name):
-    if "email" not in session:
-        return jsonify({"success": False, "message": "Unauthorized"}), 401
+
+    # Check user login
+    email = session.get("email")
+
+    if not email:
+        return jsonify({
+            "success": False,
+            "message": "Unauthorized"
+        }), 401
+
+    # Check company access
+    if not is_admin(email) and not has_access(email):
+        return jsonify({
+            "success": False,
+            "message": "Access denied"
+        }), 403
+
+    # Check whether the device belongs to the user's company
+    allowed_devices = {
+        d["device_name"]
+        for d in visible_devices(email)
+    }
+
+    if device_name not in allowed_devices:
+        return jsonify({
+            "success": False,
+            "message": "Device access denied"
+        }), 403
+
+    # Existing device deletion logic
     conn = connect_db()
     cursor = conn.cursor()
+
     try:
-        cursor.execute("DELETE FROM device_table WHERE device_name=%s", (device_name,))
-        cursor.execute("DELETE FROM device_status WHERE device_id=%s", (device_name,))
-        cursor.execute("DELETE FROM sensor_datanew WHERE device_id=%s", (device_name,))
-        cursor.execute("DELETE FROM channel_names WHERE device_id=%s", (device_name,))
-     
-        
+        conn.start_transaction()
+
+        cursor.execute(
+            "DELETE FROM device_table WHERE device_name=%s",
+            (device_name,)
+        )
+
+        cursor.execute(
+            "DELETE FROM device_status WHERE device_id=%s",
+            (device_name,)
+        )
+
+        cursor.execute(
+            "DELETE FROM sensor_datanew WHERE device_id=%s",
+            (device_name,)
+        )
+
+        cursor.execute(
+            "DELETE FROM channel_names WHERE device_id=%s",
+            (device_name,)
+        )
+
         conn.commit()
+
         unsubscribe_device(device_name)
+
         return jsonify({"success": True}), 200
+
     except Exception as e:
         conn.rollback()
-        return jsonify({"success": False, "message": str(e)}), 500
+
+        print(f"[db] Delete device error: {e}")
+
+        return jsonify({
+            "success": False,
+            "message": "Failed to delete device"
+        }), 500
+
     finally:
         cursor.close()
         conn.close()
-
 
 # ---------------------------------------------------------------------
 # Error handler & startup

@@ -39,3 +39,9 @@
         box-shadow: 0 0 2px #22c55e;
     }
 }
+
+.sensor-env + .sensor-env{border-top:1px solid var(--border);margin-top:18px;padding-top:8px}
+.sensor-env .panel-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.sensor-internal .point-tile strong{color:#7952a8}.sensor-external .point-tile strong{color:#127b70}
+.dark .sensor-internal .point-tile strong{color:#c5b7fa}.dark .sensor-external .point-tile strong{color:#71d7bd}
+@media(max-width:480px){.sensor-env .panel-grid{grid-template-columns:1fr}}

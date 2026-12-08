@@ -58,8 +58,8 @@ function formatCsvTimestamp(t) {
   if (timeOnly) {
     const refDate = lastData?.last_update
       ? formatCsvTimestamp(lastData.last_update).split(' ')[0]
-      : '23/11/2026';
-    return `${refDate} ${timeOnly[1]}`;
+      : '';
+    return refDate ? `${refDate} ${timeOnly[1]}` : timeOnly[1];
   }
 
   // Case 2: full date + time ("YYYY-MM-DD HH:mm:ss" or ISO)
@@ -237,7 +237,7 @@ function recordKnownDevices(d) {
 function showProfileModal() {
   const d = lastData || {};
   recordKnownDevices(d);
-  const deviceList = Array.from(seenDevices).filter(Boolean);
+  const deviceList = d.device_id ? [d.device_id] : [];
   const isDark = document.documentElement.classList.contains('dark');
 
   const deviceChips = deviceList.length
@@ -444,8 +444,9 @@ function renderSidebarDevices(d, allDevs) {
     addDev({ device_id: d.device_id, channels_count: d.channels_count });
   }
 
-  const list = Array.from(map.values());
-
+ const list = Array.from(map.values()).filter(
+    dev => dev.device_id === d.device_id
+);
   wrap.innerHTML = list.map(dev => {
     const devId = dev.device_id;
     const chCount = dev.channels_count || dev.device_type || '';
@@ -931,20 +932,19 @@ function render(d) {
     deviceMap.set(d.device_id, currentDevObj);
   }
 
-  const allDevs = Array.from(deviceMap.values());
+ const allDevs = Array.from(deviceMap.values()).filter(
+    dev => dev.device_id === d.device_id
+);
 
   // ==================================================
   // REGISTERED DEVICE COUNT
   // ==================================================
 
-  if (el('scope-count')) {
+ if (el('scope-count')) {
     el('scope-count').textContent =
-      `${d.company_name || 'Thermidity'} · ` +
-      `${allDevs.length} registered ` +
-      `device${allDevs.length === 1 ? '' : 's'} · ` +
-      `Click a card to inspect channels`;
-  }
-
+        `${d.device_id} · ${d.channels_count}-channel device · ` +
+        `Click the card to inspect channels`;
+}
   // ==================================================
   // RENDER RESPONSIVE DEVICE CARDS
   // ==================================================
@@ -1545,21 +1545,6 @@ function buildDialog(d) {
   // NEW: Fetch and render selected history
   loadSelectedHistory(d);
 
-  // Preserve existing environmental functionality
-  if (env.fitted) {
-
-    drawEnvDetailChart(env, activeEnvMetric);
-
-    body.querySelectorAll(
-      '#env-metric-tabs .env-tab'
-    ).forEach(btn => {
-
-      btn.onclick = () => {
-        drawEnvDetailChart(env, btn.dataset.metric);
-      };
-
-    });
-  }
 
   icons();
 
@@ -1568,209 +1553,22 @@ function buildDialog(d) {
 }
 
 
-function calcMagnusDewPoint(tempC, rhPct) {
-  const t = Number(tempC);
-  const rh = Number(rhPct);
-  if (!Number.isFinite(t) || !Number.isFinite(rh) || rh <= 0 || rh > 100) return null;
-  const gamma = Math.log(rh / 100) + (17.625 * t) / (243.04 + t);
-  const td = (243.04 * gamma) / (17.625 - gamma);
-  return Number.isFinite(td) ? Number(td.toFixed(1)) : null;
-}
-
 function envSectionHtml(env) {
   const f = v => (v == null || v === '' || !Number.isFinite(Number(v))) ? '—' : Number(v).toFixed(1);
-  const fitted = !!(env && env.fitted);
-
-  const tiles = fitted ? [
-    ['Air temperature', f(env.temperature), '°C', `24h low ${f(env.temp_min)} · high ${f(env.temp_max)} °C`],
-    ['Humidity', f(env.humidity), '% RH', `24h low ${f(env.rh_min)} · high ${f(env.rh_max)} % RH`],
-    ['Dew point · calculated', f(env.dew_point), '°C', `24h low ${f(env.dew_min)} · high ${f(env.dew_max)} °C`],
-  ] : [
-    ['Air temperature', '—', '°C', '24h low — · high —'],
-    ['Humidity', '—', '% RH', '24h low — · high —'],
-    ['Dew point · calculated', '—', '°C', '24h low — · high —'],
-  ];
-
-  const note = fitted
-    ? 'Outside-air dew point is not an internal-panel condensation warning. Separate tabs avoid mixing % RH with °C.'
-    : 'No external probe fitted on this device yet. Values appear here when an AM2305B starts reporting.';
-
-  const tabsHtml = fitted ? `
-    <div id="env-metric-tabs" style="display:inline-flex;gap:4px;padding:4px;border:1px solid var(--border);border-radius:10px;margin:16px 0 12px;background:var(--surface-2,rgba(128,128,128,.06))">
-      <button type="button" class="env-tab" data-metric="temp" style="padding:6px 12px;border:none;border-radius:7px;cursor:pointer;font-size:13px;font-weight:600">Temperature °C</button>
-      <button type="button" class="env-tab" data-metric="rh" style="padding:6px 12px;border:none;border-radius:7px;cursor:pointer;font-size:13px;font-weight:600">Humidity % RH</button>
-      <button type="button" class="env-tab" data-metric="dew" style="padding:6px 12px;border:none;border-radius:7px;cursor:pointer;font-size:13px;font-weight:600">Dew point °C</button>
-    </div>
-    <div style="height:220px;margin-bottom:8px"><canvas id="env-detail-chart"></canvas></div>
-  ` : '';
-
-  return `<div class="env-head"><div><h3>Air around this panel</h3><p>External AM2305B · paired temperature and humidity; dew point derived</p></div></div>` +
-    `<div class="panel-grid">${tiles.map(([l, v, u, s]) =>
-      `<div class="point-tile"><small>${l}</small><strong>${v} <span>${u}</span></strong><small class="fleet-note" style="display:block;margin-top:10px">${s}</small></div>`).join('')}</div>` +
-    tabsHtml +
-    `<p class="fleet-note" style="margin-top:10px">${note}</p>`;
-}
-function drawEnvDetailChart(env, metric = 'temp') {
-  const canvas = el('env-detail-chart');
-  if (!canvas || typeof Chart === 'undefined') return;
-  if (envDetailChart) {
-    envDetailChart.destroy();
-    envDetailChart = null;
-  }
-
-  activeEnvMetric = metric;
-  const dark = document.documentElement.classList.contains('dark');
-
-  document.querySelectorAll('#env-metric-tabs .env-tab').forEach(btn => {
-    const active = btn.dataset.metric === metric;
-    btn.style.background = active ? 'var(--accent, #7e22ce)' : 'transparent';
-    btn.style.color = active ? '#fff' : (dark ? '#cbd5e1' : '#475569');
-  });
-
-  const hist = Array.isArray(env && env.history) ? env.history : [];
-  const meta = {
-    temp: { label: 'Air temperature · °C', unit: '°C', color: '#7e22ce', fill: 'rgba(126, 34, 206, 0.08)', pick: h => h.temp ?? h.temperature ?? null },
-    rh: { label: 'Humidity · % RH', unit: '% RH', color: '#475569', fill: 'rgba(71, 85, 105, 0.08)', pick: h => h.rh ?? h.humidity ?? null },
-    dew: {
-      label: 'Dew point · °C',
-      unit: '°C',
-      color: '#b45309',
-      fill: 'rgba(180, 83, 9, 0.08)',
-      pick: h => h.dew ?? h.dew_point ?? calcMagnusDewPoint(h.temp ?? h.temperature, h.rh ?? h.humidity),
-    },
-  }[metric] || { label: 'Air temperature · °C', unit: '°C', color: '#7e22ce', fill: 'rgba(126, 34, 206, 0.08)', pick: h => h.temp ?? null };
-
-  const bucketMap = new Map();
-  hist.forEach(h => {
-    const mins = parseMinutesSinceMidnight(h.t);
-    const rawVal = meta.pick(h);
-    const val = (rawVal !== null && rawVal !== undefined && rawVal !== '' && Number.isFinite(Number(rawVal)))
-      ? Number(rawVal)
-      : null;
-    if (mins === null || val === null) return;
-    const bucketKey = Math.floor(mins / 5) * 5;
-    const prev = bucketMap.get(bucketKey) || { sum: 0, count: 0, x: bucketKey };
-    prev.sum += val;
-    prev.count += 1;
-    bucketMap.set(bucketKey, prev);
-  });
-
-  const points = Array.from(bucketMap.values())
-    .sort((a, b) => a.x - b.x)
-    .map(b => ({ x: b.x, y: Number((b.sum / b.count).toFixed(1)) }));
-
-  const validVals = points.map(p => p.y);
-  const vmin = validVals.length ? Math.min(...validVals) : 0;
-  const vmax = validVals.length ? Math.max(...validVals) : 100;
-  const span = Math.max(vmax - vmin, metric === 'rh' ? 10 : 1);
-  const pad = span * 0.15;
-
-  envDetailChart = new Chart(canvas, {
-    type: 'line',
-    data: {
-      datasets: [{
-        label: meta.label,
-        data: points,
-        borderColor: meta.color,
-        backgroundColor: meta.fill,
-        borderWidth: 1.8,
-        pointRadius: points.length <= 3 ? 4 : 0,
-        pointHoverRadius: 5,
-        spanGaps: false,
-        tension: 0.3,
-        fill: true,
-      }],
-    },
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
-      interaction: { mode: 'nearest', axis: 'x', intersect: false },
-      plugins: {
-        legend: {
-          labels: {
-            color: dark ? '#e2efed' : '#302d37',
-            font: { size: 12 },
-          },
-        },
-        tooltip: {
-          padding: 8,
-          callbacks: {
-            title: items => {
-              if (!items.length) return '';
-              return formatMinutesAsHm(items[0].parsed.x);
-            },
-            label: ctx => `${ctx.dataset.label}: ${ctx.parsed.y == null ? 'No reading' : `${Number(ctx.parsed.y).toFixed(1)} ${meta.unit}`}`,
-          },
-        },
-      },
-      scales: {
-        x: {
-          type: 'linear',
-          min: 0,
-          max: 1439,
-          afterBuildTicks: buildHourTicks,
-          ticks: {
-            autoSkip: false,
-            maxRotation: 0,
-            color: dark ? '#a8bdc1' : '#71848b',
-            callback: formatHourTick,
-          },
-          grid: { display: false },
-        },
-        y: {
-          min: Number((vmin - pad).toFixed(1)),
-          max: Number((vmax + pad).toFixed(1)),
-          ticks: { maxTicksLimit: 6, color: dark ? '#a8bdc1' : '#71848b' },
-          grid: { color: dark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.06)' },
-        },
-      },
-    },
-  });
-}
-
-function drawEmptyEnvCharts() {
-  envCharts.forEach(c => c.destroy());
-  envCharts = [];
-  if (typeof Chart === 'undefined') return;
-  const dark = document.documentElement.classList.contains('dark');
-  const muted = dark ? 'rgba(168,189,193,.35)' : 'rgba(113,132,139,.35)';
-  const labels = Array.from({ length: 24 }, (_, i) => i);
-  document.querySelectorAll('.env-spark').forEach(cv => {
-    envCharts.push(new Chart(cv, {
-      type: 'line',
-      data: { labels, datasets: [{ data: labels.map(() => 0.5), borderColor: muted, borderWidth: 1.5, borderDash: [4, 4], pointRadius: 0 }] },
-      options: {
-        responsive: true, maintainAspectRatio: false, animation: false,
-        plugins: { legend: { display: false }, tooltip: { enabled: false } },
-        scales: { x: { display: false }, y: { display: false, min: 0, max: 1 } },
-      },
-    }));
-  });
-}
-
-function drawEnvCharts(env) {
-  envCharts.forEach(c => c.destroy());
-  envCharts = [];
-  if (typeof Chart === 'undefined' || !env.history || !env.history.length) return;
-  const dark = document.documentElement.classList.contains('dark');
-  const spec = { temp: '#c0398f', rh: dark ? '#9fb0bd' : '#7a8894', dew: '#c9a23f' };
-  const labels = env.history.map(h => h.t);
-  document.querySelectorAll('.env-spark').forEach(cv => {
-    const m = cv.dataset.metric;
-    envCharts.push(new Chart(cv, {
-      type: 'line',
-      data: { labels, datasets: [{ data: env.history.map(h => h[m]), borderColor: spec[m], borderWidth: 2, pointRadius: 0, tension: .3, spanGaps: true }] },
-      options: {
-        responsive: true, maintainAspectRatio: false, animation: false,
-        plugins: { legend: { display: false }, tooltip: { enabled: false } },
-        scales: {
-          x: { display: false },
-          y: { ticks: { maxTicksLimit: 3, color: dark ? '#a8bdc1' : '#71848b', font: { size: 10 } }, grid: { display: false } },
-        },
-      },
-    }));
-  });
+  const group = (data, title, sensor, cls) => {
+    const e = data || {};
+    const tiles = [
+      ['Temperature', e.temperature, '°C', e.temp_min, e.temp_max],
+      ['Humidity', e.humidity, '% RH', e.rh_min, e.rh_max],
+      ['Dew point · calculated', e.dew_point, '°C', e.dew_min, e.dew_max]
+    ];
+    return `<div class="sensor-env ${cls}"><div class="env-head"><div><h3>${title}</h3><p>${sensor}</p></div></div>
+      <div class="panel-grid">${tiles.map(([label, value, unit, low, high]) => `<div class="point-tile"><small>${label}</small><strong>${f(value)} <span>${unit}</span></strong><small>Today low ${f(low)} · high ${f(high)}</small></div>`).join('')}</div>
+      <p class="fleet-note" style="margin-top:10px">${e.fitted ? 'Latest received sensor readings · dew point calculated by backend' : 'No valid sensor readings available'}</p></div>`;
+  };
+  return `<div class="env-head"><div><h3>Air around this panel</h3><p>Environmental monitoring · actual received readings</p></div></div>` +
+    group(env.internal, 'Internal environment', 'SHTC3 · Inside panel', 'sensor-internal') +
+    group(env.external || env, 'External environment', 'AM2305B · Outside panel', 'sensor-external');
 }
 
 // Prefer server-calculated telemetry status. Fall back to timestamps
@@ -2290,16 +2088,52 @@ el('download').onclick = downloadCsv;
 el('report-csv').onclick = downloadCsv;
 el('report-xlsx').onclick = downloadExcel;
 document.querySelectorAll('.tabs [data-view]').forEach(b => b.onclick = () => switchView(b.dataset.view));
+// ============================================
+// PERSISTENT DARK / LIGHT THEME
+// ============================================
+
+function syncThemeUI() {
+    const isDark = document.documentElement
+        .classList.contains('dark');
+
+    const themeButton = el('theme-button');
+
+    if (themeButton) {
+        themeButton.innerHTML = icon(
+            isDark ? 'sun' : 'moon'
+        );
+
+        themeButton.setAttribute(
+            'aria-label',
+            isDark
+                ? 'Switch to light mode'
+                : 'Switch to dark mode'
+        );
+    }
+
+    updateCompanyLogo();
+    icons();
+}
+
+// Change and save theme
 el('theme-button').onclick = () => {
-  const dk = document.documentElement.classList.toggle('dark');
+    toggleTheme();
+    syncThemeUI();
+    load();
+};
 
-  el('theme-button').innerHTML = icon(dk ? 'sun' : 'moon');
+// Restore saved theme on page load
+applyTheme(getSavedTheme());
+syncThemeUI();
 
-  updateCompanyLogo();
-
-  icons();
-  load();
-}; el('mobile-menu').onclick = () => el('sidebar').classList.toggle('open');
+// Synchronize theme across browser tabs
+window.addEventListener('storage', event => {
+    if (event.key === THEME_KEY) {
+        applyTheme(getSavedTheme());
+        syncThemeUI();
+    }
+});
+el('mobile-menu').onclick = () => el('sidebar').classList.toggle('open');
 if (el('device-select')) el('device-select').onchange = () => load();   // switch device
 load();
 setInterval(load, 60000);   // refresh every 60s to match the device cadence
@@ -2478,5 +2312,564 @@ setInterval(load, 60000);   // refresh every 60s to match the device cadence
   `;
 
   document.head.appendChild(style);
+
+})();
+
+// ======================================================
+// TEMPERATURE GRAPH - ZOOM IN, ZOOM OUT, PAN AND RESET
+// ======================================================
+
+(function () {
+    let viewport = null;
+    let activeChart = null;
+    let activeCanvas = null;
+    let fullMin = 0;
+    let fullMax = 0;
+    let rangeKey = "";
+    let dragging = false;
+
+    function initializeGraphZoom() {
+        const canvas = document.getElementById("history-chart");
+
+        if (!canvas || typeof Chart === "undefined") {
+            return;
+        }
+
+        const currentChart = Chart.getChart(canvas);
+
+        if (!currentChart || !currentChart.scales.x) {
+            return;
+        }
+
+        if (activeChart === currentChart) {
+            return;
+        }
+
+        activeChart = currentChart;
+        activeCanvas = canvas;
+
+        const xScale = currentChart.scales.x;
+
+        fullMin = xScale.min;
+        fullMax = xScale.max;
+
+        if (fullMax <= fullMin) {
+            return;
+        }
+
+        const newKey = [
+            window.DEVICE_ID,
+            fullMin,
+            fullMax
+        ].join("|");
+
+        if (rangeKey !== newKey) {
+            viewport = null;
+            rangeKey = newKey;
+        }
+
+        // Allow Chart.js to calculate ticks dynamically.
+        delete currentChart.options.scales.x.ticks.stepSize;
+
+        const fullRange = fullMax - fullMin;
+
+        const minimumRange = Math.min(
+            fullRange,
+            Math.max(60000, fullRange / 100)
+        );
+
+        // ==============================================
+        // APPLY GRAPH VIEWPORT
+        // ==============================================
+
+        function applyZoom(min, max) {
+            const range = Math.min(
+                fullRange,
+                Math.max(minimumRange, max - min)
+            );
+
+            min = Math.max(
+                fullMin,
+                Math.min(fullMax - range, min)
+            );
+
+            max = min + range;
+
+            currentChart.options.scales.x.min = min;
+            currentChart.options.scales.x.max = max;
+
+            viewport = {
+                min: min,
+                max: max
+            };
+
+            currentChart.update("none");
+
+            updateZoomStatus();
+        }
+
+        // ==============================================
+        // ZOOM FUNCTION
+        // ==============================================
+
+        function zoomGraph(factor, anchor = 0.5) {
+            const scale = currentChart.scales.x;
+
+            const oldRange = scale.max - scale.min;
+
+            const newRange = Math.min(
+                fullRange,
+                Math.max(minimumRange, oldRange * factor)
+            );
+
+            const center = scale.min + oldRange * anchor;
+
+            applyZoom(
+                center - newRange * anchor,
+                center + newRange * (1 - anchor)
+            );
+        }
+
+        // ==============================================
+        // RESET ZOOM
+        // ==============================================
+
+        function resetZoom() {
+            applyZoom(fullMin, fullMax);
+            viewport = null;
+        }
+
+        // ==============================================
+        // ZOOM STATUS
+        // ==============================================
+
+        function updateZoomStatus() {
+            const status = document.getElementById(
+                "graph-zoom-status"
+            );
+
+            const currentRange =
+                currentChart.scales.x.max -
+                currentChart.scales.x.min;
+
+            const zoomLevel = fullRange / currentRange;
+
+            if (status) {
+                status.textContent =
+                    zoomLevel.toFixed(1) + "×";
+            }
+
+            const zoomIn = document.getElementById(
+                "graph-zoom-in"
+            );
+
+            const zoomOut = document.getElementById(
+                "graph-zoom-out"
+            );
+
+            const reset = document.getElementById(
+                "graph-zoom-reset"
+            );
+
+            if (zoomIn) {
+                zoomIn.disabled =
+                    currentRange <= minimumRange + 1;
+            }
+
+            if (zoomOut) {
+                zoomOut.disabled =
+                    currentRange >= fullRange - 1;
+            }
+
+            if (reset) {
+                reset.disabled =
+                    currentRange >= fullRange - 1;
+            }
+        }
+
+        // ==============================================
+        // CREATE ZOOM TOOLBAR
+        // ==============================================
+
+        let toolbar = document.getElementById(
+            "graph-zoom-toolbar"
+        );
+
+        if (!toolbar) {
+            toolbar = document.createElement("div");
+
+            toolbar.id = "graph-zoom-toolbar";
+
+            toolbar.innerHTML = `
+                <div class="graph-zoom-controls">
+
+                    <button
+                        type="button"
+                        id="graph-zoom-in"
+                        title="Zoom In"
+                    >
+                        <i data-lucide="zoom-in"></i>
+                        Zoom In
+                    </button>
+
+                    <button
+                        type="button"
+                        id="graph-zoom-out"
+                        title="Zoom Out"
+                    >
+                        <i data-lucide="zoom-out"></i>
+                        Zoom Out
+                    </button>
+
+                    <button
+                        type="button"
+                        id="graph-zoom-reset"
+                        title="Reset Zoom"
+                    >
+                        <i data-lucide="rotate-ccw"></i>
+                        Reset
+                    </button>
+
+                    <span id="graph-zoom-status">
+                        1.0×
+                    </span>
+
+                </div>
+
+                <div class="graph-zoom-hint">
+                    Ctrl + Scroll to zoom ·
+                    Drag to move ·
+                    Pinch on mobile
+                </div>
+            `;
+
+            canvas.parentElement.before(toolbar);
+        }
+
+        document.getElementById(
+            "graph-zoom-in"
+        ).onclick = function () {
+            zoomGraph(0.65);
+        };
+
+        document.getElementById(
+            "graph-zoom-out"
+        ).onclick = function () {
+            zoomGraph(1 / 0.65);
+        };
+
+        document.getElementById(
+            "graph-zoom-reset"
+        ).onclick = resetZoom;
+
+        // ==============================================
+        // MOUSE WHEEL ZOOM
+        // ==============================================
+
+        function getAnchor(clientX) {
+            const rect = canvas.getBoundingClientRect();
+
+            const area = currentChart.chartArea;
+
+            const position =
+                clientX - rect.left - area.left;
+
+            const width = Math.max(
+                1,
+                area.right - area.left
+            );
+
+            return Math.max(
+                0,
+                Math.min(1, position / width)
+            );
+        }
+
+        canvas.onwheel = function (event) {
+            if (!event.ctrlKey) {
+                return;
+            }
+
+            event.preventDefault();
+
+            const factor =
+                event.deltaY < 0 ? 0.8 : 1.25;
+
+            zoomGraph(
+                factor,
+                getAnchor(event.clientX)
+            );
+        };
+
+        // ==============================================
+        // DRAG AND MOBILE PINCH ZOOM
+        // ==============================================
+
+        const pointers = new Map();
+
+        canvas.style.touchAction = "none";
+        canvas.style.cursor = "grab";
+
+        canvas.onpointerdown = function (event) {
+            if (
+                event.pointerType === "mouse" &&
+                event.button !== 0
+            ) {
+                return;
+            }
+
+            pointers.set(event.pointerId, {
+                x: event.clientX,
+                y: event.clientY
+            });
+
+            canvas.setPointerCapture(event.pointerId);
+
+            dragging = true;
+
+            canvas.style.cursor = "grabbing";
+        };
+
+        canvas.onpointermove = function (event) {
+            if (!pointers.has(event.pointerId)) {
+                return;
+            }
+
+            const previous = Array.from(
+                pointers.values()
+            );
+
+            const oldPosition = pointers.get(
+                event.pointerId
+            );
+
+            pointers.set(event.pointerId, {
+                x: event.clientX,
+                y: event.clientY
+            });
+
+            const current = Array.from(
+                pointers.values()
+            );
+
+            // Two-finger mobile pinch zoom.
+            if (current.length === 2) {
+                const oldDistance = Math.hypot(
+                    previous[0].x - previous[1].x,
+                    previous[0].y - previous[1].y
+                );
+
+                const newDistance = Math.hypot(
+                    current[0].x - current[1].x,
+                    current[0].y - current[1].y
+                );
+
+                if (
+                    oldDistance > 5 &&
+                    newDistance > 5
+                ) {
+                    const centerX =
+                        (current[0].x + current[1].x) / 2;
+
+                    zoomGraph(
+                        oldDistance / newDistance,
+                        getAnchor(centerX)
+                    );
+                }
+
+                return;
+            }
+
+            // Single-pointer horizontal graph movement.
+            if (current.length === 1) {
+                const scale = currentChart.scales.x;
+
+                const chartWidth = Math.max(
+                    1,
+                    currentChart.chartArea.right -
+                    currentChart.chartArea.left
+                );
+
+                const difference =
+                    oldPosition.x - event.clientX;
+
+                const timeDifference =
+                    difference *
+                    (scale.max - scale.min) /
+                    chartWidth;
+
+                applyZoom(
+                    scale.min + timeDifference,
+                    scale.max + timeDifference
+                );
+            }
+        };
+
+        function stopDragging(event) {
+            pointers.delete(event.pointerId);
+
+            dragging = pointers.size > 0;
+
+            if (!dragging) {
+                canvas.style.cursor = "grab";
+            }
+        }
+
+        canvas.onpointerup = stopDragging;
+        canvas.onpointercancel = stopDragging;
+        canvas.onlostpointercapture = stopDragging;
+
+        // Double-click to reset the graph.
+        canvas.ondblclick = resetZoom;
+
+        // Restore zoom after automatic data refresh.
+        if (viewport) {
+            applyZoom(viewport.min, viewport.max);
+        } else {
+            updateZoomStatus();
+        }
+
+        window.lucide?.createIcons();
+    }
+
+    // ==================================================
+    // RESPONSIVE ZOOM TOOLBAR STYLING
+    // ==================================================
+
+    function addZoomStyles() {
+        if (document.getElementById("graph-zoom-styles")) {
+            return;
+        }
+
+        const style = document.createElement("style");
+
+        style.id = "graph-zoom-styles";
+
+        style.textContent = `
+            #graph-zoom-toolbar {
+                width: 100%;
+                margin: 12px 0;
+                box-sizing: border-box;
+            }
+
+            .graph-zoom-controls {
+                display: flex;
+                align-items: center;
+                justify-content: flex-end;
+                flex-wrap: wrap;
+                gap: 8px;
+            }
+
+            .graph-zoom-controls button {
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                gap: 6px;
+                padding: 8px 12px;
+                min-height: 36px;
+                border: 1px solid var(--border, #d1d5db);
+                border-radius: 8px;
+                background: var(--surface, #ffffff);
+                color: var(--text, #1f2937);
+                font-family: inherit;
+                font-size: 12px;
+                font-weight: 600;
+                cursor: pointer;
+                transition: border-color 0.2s ease;
+            }
+
+            .graph-zoom-controls button:hover {
+                border-color: var(--accent, #a855f7);
+            }
+
+            .graph-zoom-controls button:disabled {
+                opacity: 0.45;
+                cursor: default;
+            }
+
+            .graph-zoom-controls button svg {
+                width: 16px;
+                height: 16px;
+            }
+
+            #graph-zoom-status {
+                min-width: 44px;
+                text-align: center;
+                font-size: 12px;
+                font-weight: 600;
+                color: var(--muted, #64748b);
+            }
+
+            .graph-zoom-hint {
+                margin-top: 8px;
+                text-align: right;
+                font-size: 11px;
+                color: var(--muted, #64748b);
+            }
+
+            html.dark .graph-zoom-controls button {
+                background: #25232c;
+                border-color: #443e4b;
+                color: #f3f4f6;
+            }
+
+            html.dark .graph-zoom-controls button:hover {
+                border-color: #dfa1d5;
+            }
+
+            @media (max-width: 600px) {
+                .graph-zoom-controls {
+                    justify-content: center;
+                    gap: 6px;
+                }
+
+                .graph-zoom-controls button {
+                    padding: 7px 9px;
+                    font-size: 11px;
+                }
+
+                .graph-zoom-hint {
+                    text-align: center;
+                    line-height: 1.5;
+                }
+            }
+        `;
+
+        document.head.appendChild(style);
+    }
+
+    // ==================================================
+    // INITIALIZE AND MONITOR GRAPH REFRESH
+    // ==================================================
+
+    addZoomStyles();
+
+    initializeGraphZoom();
+
+    setInterval(function () {
+        const dialog = document.getElementById(
+            "point-dialog"
+        );
+
+        if (!dialog || dialog.hidden) {
+            viewport = null;
+            activeChart = null;
+            activeCanvas = null;
+            dragging = false;
+            return;
+        }
+
+        if (
+            dragging &&
+            activeCanvas &&
+            !activeCanvas.isConnected
+        ) {
+            dragging = false;
+        }
+
+        if (!dragging) {
+            initializeGraphZoom();
+        }
+    }, 300);
 
 })();

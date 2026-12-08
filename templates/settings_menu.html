@@ -146,6 +146,16 @@
         display: none !important;
     }
 
+    #notification-settings input[type="checkbox"] {
+        margin-left: auto;
+        accent-color: var(--accent, #9333ea);
+        cursor: pointer;
+    }
+
+    #notify-status[hidden] {
+        display: none;
+    }
+
     @keyframes accountMenuIn {
         from {
             opacity: 0;
@@ -172,6 +182,12 @@
             animation: none;
         }
     }
+    #recipient-dialog { width: min(440px, 90vw); max-height: 85vh; overflow: auto; border: 1px solid var(--border); border-radius: 14px; padding: 20px; background: var(--surface, #fff); color: var(--text, #222); }
+    html.dark #recipient-dialog { background: #27242e; color: #f3f4f6; }
+    #recipient-dialog::backdrop { background: #0008; }
+    #recipient-dialog input { flex: 1; min-width: 0; padding: 9px; border: 1px solid var(--border, #888); border-radius: 6px; background: transparent; color: inherit; }
+    #recipient-dialog button { padding: 8px; margin: 5px 0; cursor: pointer; color: inherit; background: transparent; border: 1px solid var(--border, #888); border-radius: 6px; }
+    .recipient-row { display: flex; gap: 8px; align-items: center; }
 </style>
 
 <div class="account-settings">
@@ -255,6 +271,32 @@
             <span>Device Information</span>
         </button>
 
+        {% endif %}
+
+        <!-- NOTIFICATION SETTINGS - ADMIN ONLY -->
+        {% if is_admin and device_id %}
+        <div class="account-divider"></div>
+
+        <div id="notification-settings" data-device-id="{{ device_id | e }}">
+            <label class="account-item" for="notify-email">
+                <i data-lucide="mail"></i>
+                <span>Email Notification</span>
+                <input id="notify-email" type="checkbox" disabled>
+            </label>
+
+            <label class="account-item" for="notify-sms">
+                <i data-lucide="message-square"></i>
+                <span>SMS Notification</span>
+                <input id="notify-sms" type="checkbox" disabled>
+            </label>
+
+            <button type="button" class="account-item" id="manage-recipients">
+                <i data-lucide="users"></i>
+                <span>Manage Notification Recipients</span>
+            </button>
+            <div id="notify-status" class="account-profile-details"
+                 role="status" hidden></div>
+        </div>
         {% endif %}
 
         <!-- ADD DEVICE - ADMIN ONLY -->
@@ -412,3 +454,178 @@
 
     })();
 </script>
+
+<script>
+    (function () {
+        const container = document.getElementById('notification-settings');
+        if (!container) return;
+
+        const email = document.getElementById('notify-email');
+        const sms = document.getElementById('notify-sms');
+        const status = document.getElementById('notify-status');
+        const url = '/api/notifications/' +
+            encodeURIComponent(container.dataset.deviceId);
+
+        async function syncNotifications(save = false) {
+            email.disabled = true;
+            sms.disabled = true;
+
+            try {
+                const options = save ? {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        email_enabled: email.checked,
+                        sms_enabled: sms.checked
+                    })
+                } : { method: 'GET' };
+
+                const response = await fetch(url, options);
+                if (!response.ok) {
+                    throw new Error('Notification request failed');
+                }
+
+                const data = await response.json();
+                email.checked = Boolean(data.email_enabled);
+                sms.checked = Boolean(data.sms_enabled);
+                status.textContent = save ? 'Settings saved.' : '';
+                status.hidden = !save;
+                email.disabled = false;
+                sms.disabled = false;
+            } catch (error) {
+                status.textContent = 'Unable to load or save. Refresh to retry.';
+                status.hidden = false;
+                console.error('Notification settings:', error);
+            }
+        }
+
+        email.addEventListener('change', () => syncNotifications(true));
+        sms.addEventListener('change', () => syncNotifications(true));
+        syncNotifications();
+    })();
+</script>
+
+{% if is_admin and device_id %}
+<dialog id="recipient-dialog">
+    <h3>Notification Recipients</h3>
+    <p id="recipient-company"></p>
+    <h4>Email Recipients</h4>
+    <div id="recipient-emails"></div>
+    <button type="button" id="add-recipient-email">+ Add Email</button>
+    <h4>SMS Recipients</h4>
+    <div id="recipient-phones"></div>
+    <button type="button" id="add-recipient-phone">+ Add Mobile Number</button>
+    <p id="recipient-status" role="status"></p>
+    <button type="button" id="recipient-save" disabled>Save Recipients</button>
+    <button type="button" id="recipient-close">Close</button>
+</dialog>
+<script>
+    (function () {
+        const byId = (id) => document.getElementById(id);
+        const dialog = byId('recipient-dialog');
+        const settings = byId('notification-settings');
+
+        if (!dialog || !settings) return;
+
+        const status = byId('recipient-status');
+        const save = byId('recipient-save');
+        const url = '/api/notification-recipients/' +
+            encodeURIComponent(settings.dataset.deviceId);
+
+        function addRow(kind, value = '') {
+            const row = document.createElement('div');
+            row.className = 'recipient-row';
+
+            const input = document.createElement('input');
+            input.type = kind === 'emails' ? 'email' : 'tel';
+            input.placeholder = kind === 'emails'
+                ? 'Email address'
+                : '10-digit mobile number';
+            input.setAttribute('aria-label', input.placeholder);
+            input.value = value;
+
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.textContent = 'Remove';
+            remove.addEventListener('click', () => row.remove());
+
+            row.append(input, remove);
+            byId('recipient-' + kind).append(row);
+        }
+
+        function render(data) {
+            byId('recipient-company').textContent = 'Company: ' + data.company;
+
+            for (const kind of ['emails', 'phones']) {
+                byId('recipient-' + kind).replaceChildren();
+                data[kind].forEach((value) => addRow(kind, value));
+            }
+        }
+
+        async function requestRecipients(options = {}) {
+            const response = await fetch(url, options);
+            const data = await response.json();
+
+            if (!response.ok) {
+                throw new Error(data.error || 'Request failed');
+            }
+
+            return data;
+        }
+
+        byId('manage-recipients').addEventListener('click', async () => {
+            byId('account-settings-toggle').click();
+            save.disabled = true;
+            status.textContent = 'Loading...';
+            dialog.showModal();
+
+            try {
+                render(await requestRecipients());
+                status.textContent = '';
+                save.disabled = false;
+            } catch (error) {
+                status.textContent = error.message;
+            }
+        });
+
+        byId('add-recipient-email').addEventListener('click', () => {
+            addRow('emails');
+        });
+
+        byId('add-recipient-phone').addEventListener('click', () => {
+            addRow('phones');
+        });
+
+        byId('recipient-close').addEventListener('click', () => {
+            dialog.close();
+        });
+
+        function values(kind) {
+            const inputs = byId('recipient-' + kind).querySelectorAll('input');
+            return Array.from(inputs, (input) => input.value.trim()).filter(Boolean);
+        }
+
+        save.addEventListener('click', async () => {
+            save.disabled = true;
+
+            try {
+                const data = await requestRecipients({
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        emails: values('emails'),
+                        phones: values('phones')
+                    })
+                });
+
+                render(data);
+                status.textContent = 'Recipients saved.';
+            } catch (error) {
+                status.textContent = error.message;
+            } finally {
+                save.disabled = false;
+            }
+        });
+    })();
+</script>
+{% endif %}
